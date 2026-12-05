@@ -8,6 +8,7 @@ checks:
   SelfSignedId: true
   ClientRandomId: true
   NetworkID: true       # Only for clients that support NetherNet and when NetherNet is enabled
+  # Note: enabling this creates multiple folders under packcache/resource in the game directory.
   ResourcePackCache: true
   # Only effective when ResourcePackCache is true
   ResourcePackSpoof: true

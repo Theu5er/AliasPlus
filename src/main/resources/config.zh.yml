@@ -8,6 +8,7 @@ checks:
   SelfSignedId: true
   ClientRandomId: true
   NetworkID: true       # 仅当客户端支持 NetherNet 且服务端启用 NetherNet 时有效
+  # 注意：启用后客户端会在游戏目录的 packcache/resource 下产生多个文件夹。
   ResourcePackCache: true
   # 仅在 ResourcePackCache 为 true 时生效
   ResourcePackSpoof: true
