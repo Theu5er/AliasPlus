@@ -77,6 +77,11 @@ public class NetworkIdDetector implements Listener {
         }
     }
 
+    /** 读出本次登录的 NetworkID 并做同样的清洗，供其他检测比对用。 */
+    public static String currentNetworkId(Player player) {
+        return sanitize(readNetworkId(player));
+    }
+
     /**
      * 读取玩家的 NetworkID，是本插件唯一直接引用 NetherNet 内部类的地方。
      *

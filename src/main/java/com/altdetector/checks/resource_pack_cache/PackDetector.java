@@ -1,7 +1,5 @@
 package com.altdetector.checks.resource_pack_cache;
 
-import com.altdetector.punish.PunishManager;
-
 import cn.nukkit.Player;
 import cn.nukkit.event.EventHandler;
 import cn.nukkit.event.EventPriority;
@@ -13,333 +11,357 @@ import cn.nukkit.network.protocol.ResourcePackClientResponsePacket;
 import cn.nukkit.network.protocol.ResourcePacksInfoPacket;
 import cn.nukkit.resourcepacks.ResourcePack;
 import cn.nukkit.resourcepacks.ResourcePackManager;
+import cn.nukkit.utils.LoginChainData;
 import com.altdetector.AltDetector;
-import com.altdetector.checks.resource_pack_cache.FingerprintPack;
-import com.altdetector.checks.resource_pack_cache.PackDownloadShim;
 import com.altdetector.store.PlayerStore;
+import com.altdetector.util.Hashes;
+import com.altdetector.util.Uuids;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 资源包指纹维度检测。
+ * 资源包指纹维度检测（位签名实现）。
  *
- * <p>流程：玩家首次连接收到全部已分配指纹包 → 按客户端响应记录缓存命中（该设备玩过
- * 哪些账号）→ {@code assignPack} 分配专属包并记住，下载阶段用他自己的包顶替数据，
- * 客户端据此把清单里的每个 uuid 都存下来。客户端回 HAVE_ALL_PACKS 直接断开。
+ * <p>固定包池里每个包代表一个 bit：缓存了第 i 个检测包 S_i 即 bit=1，否则 0。
+ * 一台设备用一组 bit 当指纹，换号登录时读出这组 bit、查到签名归属账号即关联小号。
+ * 包数固定、与账号数无关。
  *
- * <p>身份切换兜底：MOT 对 Xbox 验签失败的连接改用"OfflinePlayer:名字"派生的离线 UUID，
- * 验签成功则用认证 UUID。首次检测若发生在未认证连接上，壳记录挂在旧 UUID 名下；重连一旦
- * 认证成功按 UUID 就查不到 pack，会 fall-through 把玩家再踢一次（表现为"偶尔初始化两次"
- * +残留空壳记录）。见 {@link #onPackInfoSend(DataPacketSendEvent)} 中的收养逻辑。
+ * <p>三种流程：
+ * <ol>
+ *   <li><b>新设备</b>（deviceid 未登记）：随机签名，清单按签名放 S/F，种包入缓存；</li>
+ *   <li><b>老设备</b>（deviceid 已登记）：用已知签名构造清单，读回差集确认；</li>
+ *   <li><b>命中</b>：判定在 SEND_PACKS 阶段（下载前），只写 pack_claims 关联，
+ *       由 /alias 展示、由既有惩罚体系统一处理，本类不封禁、不踢人。</li>
+ * </ol>
  */
-public class PackDetector implements Listener {
+public final class PackDetector implements Listener {
 
     private final AltDetector plugin;
+    /** 主库：签名表 pack_sig 与命中关系 pack_claims 都在其中。 */
     private final PlayerStore store;
+    private final PackDownloadShim shim;
+    private final int bits;
 
-    private final Map<UUID, List<String>> sentPacks = new HashMap<>();
-    /** 本次进服刚分配的随机包所属玩家：这类包客户端不可能预先拥有。 */
-    private final java.util.Set<UUID> freshPacks = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private final Map<String, FingerprintPack> packCache = new HashMap<>();
-    private final PackDownloadShim downloadShim = new PackDownloadShim();
+    /** 每个玩家本次进服：期望签名、是否种包、deviceid 哈希。 */
+    private final Map<UUID, String> expectSig = new ConcurrentHashMap<>();
+    private final Map<UUID, Boolean> planting = new ConcurrentHashMap<>();
+    private final Map<UUID, String> deviceOf = new ConcurrentHashMap<>();
+    /** 清单里实际下发的 uuid 顺序（按 bit），读签名用。 */
+    private final Map<UUID, UUID[]> sentUuids = new ConcurrentHashMap<>();
 
-    public PackDetector(AltDetector plugin, PlayerStore store) {
+    public PackDetector(AltDetector plugin, PlayerStore store, int bits, byte[] iconData) {
         this.plugin = plugin;
         this.store = store;
+        this.shim = new PackDownloadShim(bits, plugin.getPackName(), iconData);
+        this.bits = bits;
+        registerPacks();
     }
+
     /** 下载替换层，需要在主类里注册事件。 */
     public PackDownloadShim getDownloadShim() {
-        return downloadShim;
+        return shim;
     }
 
-    @EventHandler
-    public void onQuit(PlayerQuitEvent event) {
-        Player player = event.getPlayer();
-        // 只清理本次连接的内存状态；包分配保留在库里，下次进服直接按已初始化处理。
-        sentPacks.remove(player.getUniqueId());
-        this.freshPacks.remove(player.getUniqueId());
-        downloadShim.forget(player);
+    /** 把全部 S/F 包注册进 ResourcePackManager——否则 Player 取不到包数据会卡死客户端。 */
+    @SuppressWarnings("unchecked")
+    private void registerPacks() {
+        ResourcePackManager manager = plugin.getServer().getResourcePackManager();
+        if (manager == null) return;
+        try {
+            for (FingerprintPack p : shim.allPacks()) {
+                putMap(manager, "allPacksById", p.getPackId(), p);
+                putMap(manager, "resourcePacksById", p.getPackId(), p);
+                putSet(manager, "resourcePacks", p);
+            }
+        } catch (Exception e) {
+            plugin.getLogger().warning("[Register] error: " + e.getMessage());
+        }
     }
 
-    /* ================================================================== */
-    /*  数据包处理                                                        */
-    /* ================================================================== */
+    @SuppressWarnings("unchecked")
+    private void putMap(ResourcePackManager manager, String field, UUID key, ResourcePack value) throws Exception {
+        try {
+            Field f = ResourcePackManager.class.getDeclaredField(field);
+            f.setAccessible(true);
+            ((Map<UUID, ResourcePack>) f.get(manager)).put(key, value);
+        } catch (NoSuchFieldException e) {
+            plugin.getLogger().warning("[Register] missing field " + field + ": " + e.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void putSet(ResourcePackManager manager, String field, ResourcePack value) throws Exception {
+        try {
+            Field f = ResourcePackManager.class.getDeclaredField(field);
+            f.setAccessible(true);
+            ((Set<ResourcePack>) f.get(manager)).add(value);
+        } catch (NoSuchFieldException e) {
+            plugin.getLogger().warning("[Register] missing field " + field + ": " + e.getMessage());
+        }
+    }
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onPackInfoSend(DataPacketSendEvent event) {
         if (event.isCancelled()) return;
-        if (!plugin.packEnabled()) return; // 资源包指纹维度总开关
+        if (!plugin.packEnabled()) return;
         if (!(event.getPacket() instanceof ResourcePacksInfoPacket)) return;
-
         Player player = event.getPlayer();
         if (player == null) return;
 
-        ResourcePacksInfoPacket pk = (ResourcePacksInfoPacket) event.getPacket();
-        UUID playerUuid = player.getUniqueId();
-        String playerUuidStr = playerUuid.toString();
+        String deviceHash = deviceHash(player);
+        String playerKey = Uuids.normalize(player.getUniqueId().toString());
 
-        // 先刷新自己的时间戳：包分配不该因为放久了就失效，否则玩家隔几天回来会被当成新号重新全量下发
-        store.touchPack(playerUuidStr);
-        // 精确查自己的包：getActivePacks 带时间窗口，包放久了会被过滤掉，从而误判成新号走全量下发
-        String playerPack = store.findPackUuid(playerUuidStr);
-        Map<String, String> assignedPacks = store.getActivePacks(plugin.getPackExpireMs());
+        String sigByDevice = store.getPackSignatureByDevice(deviceHash);
+        String sigByAccount = store.getPackSignature(playerKey);
 
-        if (playerPack != null && !playerPack.isEmpty()) {
-            // 已经分配过指纹包：只下发服务器资源包 + 他自己的指纹包。
-            // 客户端有就跳过下载，没有（清过缓存/换设备）就只重下自己那一个。
-            FingerprintPack ownPack = getOrCreatePack(playerPack);
-            downloadShim.remember(player, ownPack);
-            keepServerPacks(pk, ownPack);
+        // 每个账号只在第一次进服做一次资源包检测；之后不再探测。
+        // 已知签名的账号仍把签名里 bit=1 的检测包放进清单做补全：客户端缓存里有就跳过（零下载），
+        // 缓存缺了（清缓存/换设备）才会重下补齐，恢复设备指纹。
+        if (store.isPackDone(playerKey)) {
+            String known = sigByDevice != null ? sigByDevice : sigByAccount;
+            keepServerPacks((ResourcePacksInfoPacket) event.getPacket(), known);
+            if (known != null) shim.manage(player);
             return;
         }
 
-        // 身份切换兜底：MOT 对 Xbox 验签失败的连接改用"OfflinePlayer:名字"派生的离线 UUID，
-        // 验签成功则用认证 UUID。首次检测若发生在未认证连接上，壳记录挂在旧 UUID 名下；
-        // 重连一旦认证成功，这里按 UUID 就查不到 pack，会 fall-through 再初始化一次。
-        // 因此按名字收养空壳记录（aliases 为空，即从未完成登录的），按已初始化放行。
-        if (playerPack == null || playerPack.isEmpty()) {
-            String adopted = store.findAdoptableShellPack(player.getName(), playerUuidStr);
-            if (adopted != null) {
-                keepServerPacks(pk, null);
-                return;
-            }
-        }
-
-        List<String> packsToSend = new ArrayList<>(assignedPacks.values());
-
-        // 补上他自己刚分配的指纹包：客户端不可能预先拥有它，
-        // 初始化阶段真回 HAVE_ALL_PACKS 就只能是谎报
-        // 补上他自己刚分配的指纹包。新分配的包客户端不可能预先拥有，
-        // 初始化阶段真回 HAVE_ALL_PACKS 只能是谎报；复用旧包则可能只是客户端已有缓存。
-        if (playerPack == null || playerPack.isEmpty()) {
-            PlayerStore.PackAssignment assignment = store.ensurePackAssigned(playerUuidStr, player.getName());
-            playerPack = assignment.packUuid;
-            if (assignment.fresh) this.freshPacks.add(playerUuid);
-        }
-        if (playerPack != null && !playerPack.isEmpty() && !packsToSend.contains(playerPack))
-            packsToSend.add(playerPack);
-
-        List<ResourcePack> packs = new ArrayList<>();
-        for (String p : packsToSend) packs.add(getOrCreatePack(p));
-
-        // 清单改写成功才登记：写失败时客户端收到的是原始清单，登记下来会让后面的下载应答对不上号
-        if (setResourcePackEntries(pk, packs)) {
-            sentPacks.put(playerUuid, new ArrayList<>(packsToSend));
+        boolean plant;
+        String sig;
+        if (sigByDevice != null) {
+            plant = false;
+            sig = sigByDevice;
+        } else if (sigByAccount != null) {
+            plant = false;
+            sig = sigByAccount;
         } else {
+            plant = true;
+            sig = randomSignature();
         }
+
+        UUID[] order = buildManifest((ResourcePacksInfoPacket) event.getPacket(), sig);
+        if (order == null) return; // 清单改写失败，放弃本次，别让下游对不上号
+
+        expectSig.put(player.getUniqueId(), sig);
+        planting.put(player.getUniqueId(), plant);
+        deviceOf.put(player.getUniqueId(), deviceHash == null ? "" : deviceHash);
+        sentUuids.put(player.getUniqueId(), order);
+        shim.manage(player);
     }
 
-    /* 已初始化过的账号：清单只留服务器自己的资源包，指纹包不再下发；extra 非空时追加指定包 */
-    private void keepServerPacks(ResourcePacksInfoPacket pk, ResourcePack extra) {
-        try {
-            Field f = ResourcePacksInfoPacket.class.getDeclaredField("resourcePackEntries");
-            f.setAccessible(true);
-            ResourcePack[] arr = (ResourcePack[]) f.get(pk);
-            List<ResourcePack> kept = new ArrayList<>();
-            if (arr != null) {
-                for (ResourcePack p : arr) if (!(p instanceof FingerprintPack)) kept.add(p);
-            }
-            if (extra != null) kept.add(extra);
-            f.set(pk, kept.toArray(new ResourcePack[0]));
-        } catch (Exception e) {
-            plugin.getLogger().warning("[Setup] failed: " + e.getMessage());
-        }
-    }
-
-    private boolean setResourcePackEntries(ResourcePacksInfoPacket pk, List<ResourcePack> packs) {
+    /** 剔除全部指纹包（S+F），只留服务器自己的资源包；sig 非空时追加该签名 bit=1 的检测包做补全。 */
+    @SuppressWarnings("unchecked")
+    private void keepServerPacks(ResourcePacksInfoPacket pk, String sig) {
         try {
             Field f1 = ResourcePacksInfoPacket.class.getDeclaredField("resourcePackEntries");
             f1.setAccessible(true);
-            f1.set(pk, packs.toArray(new ResourcePack[0]));
-
-            Field f2 = ResourcePacksInfoPacket.class.getDeclaredField("behaviourPackEntries");
-            f2.setAccessible(true);
-            f2.set(pk, new ResourcePack[0]);
-            return true;
+            ResourcePack[] arr = (ResourcePack[]) f1.get(pk);
+            List<ResourcePack> kept = new ArrayList<>();
+            if (arr != null) {
+                for (ResourcePack p : arr) {
+                    if (p == null) continue;
+                    UUID id = p.getPackId();
+                    if (shim.seedIndexOf(id) >= 0 || shim.fillerIndexOf(id) >= 0) continue;
+                    kept.add(p);
+                }
+            }
+            if (sig != null) {
+                for (int i = 0; i < bits; i++) {
+                    if (i < sig.length() && sig.charAt(i) == '1') {
+                        kept.add(shim.pack(shim.seedId(i)));
+                    }
+                }
+            }
+            f1.set(pk, kept.toArray(new ResourcePack[0]));
         } catch (Exception e) {
-            plugin.getLogger().warning("[Setup] failed: " + e.getMessage());
-            return false;
+            plugin.getLogger().warning("[Pack] keepServerPacks failed: " + e.getMessage());
         }
     }
 
-    @EventHandler(priority = EventPriority.LOWEST)
-    public void onPackResponse(DataPacketReceiveEvent event) {
-        if (!plugin.packEnabled()) return; // 资源包指纹维度总开关
-        if (!(event.getPacket() instanceof ResourcePackClientResponsePacket)) return;
+    /** 按签名构造清单：bit=1 放检测包 S，bit=0 放占位包 F。返回按 bit 的 uuid 顺序。 */
+    private UUID[] buildManifest(ResourcePacksInfoPacket pk, String sig) {
+        try {
+            Field f1 = ResourcePacksInfoPacket.class.getDeclaredField("resourcePackEntries");
+            f1.setAccessible(true);
 
-        ResourcePackClientResponsePacket rp = (ResourcePackClientResponsePacket) event.getPacket();
+            // 先保留服务器自己的资源包（对齐原版 keepServerPacks），再追加指纹包；
+            // 行为包原样保留，不参与指纹，也不动它
+            List<ResourcePack> packs = new ArrayList<>();
+            ResourcePack[] existing = (ResourcePack[]) f1.get(pk);
+            if (existing != null) {
+                for (ResourcePack p : existing) {
+                    if (p == null) continue;
+                    UUID id = p.getPackId();
+                    // 指纹池里的 S/F 包先剔除，下面按本次签名重新追加
+                    if (shim.seedIndexOf(id) >= 0 || shim.fillerIndexOf(id) >= 0) continue;
+                    packs.add(p);
+                }
+            }
+            UUID[] order = new UUID[bits];
+            for (int i = 0; i < bits; i++) {
+                boolean one = i < sig.length() && sig.charAt(i) == '1';
+                UUID id = one ? shim.seedId(i) : shim.fillerId(i);
+                order[i] = id;
+                packs.add(shim.pack(id));
+            }
+            f1.set(pk, packs.toArray(new ResourcePack[0]));
+            return order;
+        } catch (Exception e) {
+            plugin.getLogger().warning("[Pack] buildManifest failed, skip this login: " + e.getMessage());
+            return null;
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOW)
+    public void onPackResponse(DataPacketReceiveEvent event) {
+        if (!plugin.packEnabled()) return;
+        if (!(event.getPacket() instanceof ResourcePackClientResponsePacket)) return;
         Player player = event.getPlayer();
         if (player == null) return;
 
-        UUID playerUuid = player.getUniqueId();
-        String playerUuidStr = playerUuid.toString();
+        ResourcePackClientResponsePacket rp = (ResourcePackClientResponsePacket) event.getPacket();
+        UUID pid = player.getUniqueId();
+        String expected = expectSig.get(pid);
+        if (expected == null) return; // 清单没被我们接管，不碰
 
         byte status = rp.responseStatus;
-
-        List<String> sentList = sentPacks.get(playerUuid);
-        if (sentList == null) {
-            // 这一连接没下发指纹包；客户端报下载完成，说明它确实把包拿全了
-            if (status == ResourcePackClientResponsePacket.STATUS_COMPLETED
-                    && !store.isPackConfirmed(playerUuidStr)) {
-                store.markPackConfirmed(playerUuidStr);
-            }
-            return;
-        }
-
-        if (sentList.isEmpty()) {
-            if (status == ResourcePackClientResponsePacket.STATUS_HAVE_ALL_PACKS
-                    || status == ResourcePackClientResponsePacket.STATUS_COMPLETED
-                    || status == ResourcePackClientResponsePacket.STATUS_SEND_PACKS) {
-                assignPack(player, playerUuidStr);
-            }
-            return;
-        }
-
-        if (status == ResourcePackClientResponsePacket.STATUS_HAVE_ALL_PACKS) {
-            sentPacks.remove(playerUuid);
-            boolean fresh = this.freshPacks.remove(playerUuid);
-            // 只在首次检测时判定谎报：完成初始化之后的客户端本来就可能持有自己的包
-            if (store.isPackConfirmed(playerUuidStr)) return;
-            if (!plugin.resourcePackSpoofEnabled()) return; // 检测关闭：交给 Nukkit 放行
-            if (fresh) {
-                // 本次刚分配的随机包，客户端不可能预先拥有：谎报。先触发惩罚，再断开
-                plugin.punish(playerUuidStr, PunishManager.SOURCE_RESOURCE_PACK_SPOOF);
-                player.close();
-                return;
-            }
-            // 复用旧包：客户端确实缓存过（换设备/清缓存之外的情况），记为已初始化并放行，
-            // 否则退出时包会被当成未确认删掉，下次进服又全量重下
-            store.markPackConfirmed(playerUuidStr);
-            return;
-        }
+        UUID[] sent = sentUuids.get(pid);
+        boolean plant = Boolean.TRUE.equals(planting.get(pid));
 
         if (status == ResourcePackClientResponsePacket.STATUS_SEND_PACKS) {
-            // 解析失败时 packEntries 为 null：宁可少一次判定，也不能把"读不出来"当成"客户端全都有"
-            List<String> packEntries = extractPackEntries(rp);
-            List<String> cachedUuids = packEntries == null ? Collections.emptyList() : new ArrayList<>(sentList);
-            if (packEntries != null) cachedUuids.removeAll(packEntries);
+            List<String> want = extractPackEntries(rp);
+            String actual = readSignature(sent, want);
+            String me = Uuids.normalize(player.getUniqueId().toString());
 
-            if (!cachedUuids.isEmpty()) {
-                Map<String, String> assignedPacks = store.getActivePacks(plugin.getPackExpireMs());
-                for (String cachedUuid : cachedUuids) {
-                    String ownerUuid = findOwnerByPackUuid(cachedUuid, assignedPacks);
-                    if (ownerUuid != null && !ownerUuid.equals(playerUuidStr))
-                        store.addPackClaim(playerUuidStr, ownerUuid);
+            if (plant) {
+                // 种包：登记签名。种包阶段客户端还没缓存，actual 必为全 0，登记的是服务端
+                // 随机生成的 expected（已避让），设备门禁由此生效
+                String dev = deviceOf.get(pid);
+                store.registerPackSignature(me, expected, dev == null ? "" : dev);
+            } else {
+                // 探测：读回的签名归属别人 = 这台设备在玩别人的号 = 小号嫌疑
+                String owner = store.getPackSignatureOwner(actual);
+                if (owner != null && !owner.equals(me)) {
+                    hit(player, owner);
                 }
             }
-            assignPack(player, playerUuidStr);
+            store.markPackDone(me); // 判定在此完成，立即打标；不等 COMPLETED（它可能因 cleanup 收不到）
+            cleanup(pid);
             return;
         }
 
-        if (status == ResourcePackClientResponsePacket.STATUS_COMPLETED) {
-            // 客户端报告资源包阶段完成，说明本次下发的包已经到手，记为已初始化。
-            // 以前这里直接断开，confirmed 永远写不上：退出时包被当作未确认删掉，下次进服又全量重下。
-            sentPacks.remove(playerUuid);
-            this.freshPacks.remove(playerUuid);
-            if (!store.isPackConfirmed(playerUuidStr)) {
-                store.markPackConfirmed(playerUuidStr);
+        if (status == ResourcePackClientResponsePacket.STATUS_HAVE_ALL_PACKS
+                || status == ResourcePackClientResponsePacket.STATUS_COMPLETED) {
+            // 客户端声称全有/已完成：差集即期望签名本身
+            String me = Uuids.normalize(player.getUniqueId().toString());
+            if (plant) {
+                // 种包路径也可能走这里（如 deviceid 缺失且客户端已有同池缓存）：签名是服务端
+                // 随机生成且已避让的，无论客户端回报什么都登记，否则签名丢失且账号被误打免检标
+                String dev = deviceOf.get(pid);
+                store.registerPackSignature(me, expected, dev == null ? "" : dev);
             } else {
+                String owner = store.getPackSignatureOwner(expected);
+                if (owner != null && !owner.equals(me)) {
+                    hit(player, owner);
+                }
             }
+            store.markPackDone(me); // 首次检测完成，之后不再下发指纹包
+            cleanup(pid);
         }
     }
 
-    /** 解析客户端声明的包列表；字段读不到或类型变化时返回 null，调用方据此放弃本次命中判定。 */
+    /** 从"下发的 uuid - 客户端请求下载的 uuid"读出客户端实际缓存的签名。 */
+    private String readSignature(UUID[] sent, List<String> want) {
+        StringBuilder sb = new StringBuilder(bits);
+        if (sent == null) {
+            for (int i = 0; i < bits; i++) sb.append('0');
+            return sb.toString();
+        }
+        for (int i = 0; i < bits; i++) {
+            UUID id = sent[i];
+            int seedBit = shim.seedIndexOf(id);
+            if (seedBit < 0) {
+                sb.append('0'); // 这一位下的是占位包 F，不算签名位
+                continue;
+            }
+            boolean requested = want != null && want.contains(id.toString().toLowerCase());
+            sb.append(requested ? '0' : '1'); // 没请求 = 本地已有 = bit 1
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 命中：把"当前玩家缓存了 owner 的签名"写入 pack_claims（claimer=当前玩家, owner=签名归属）。
+     * 与 /alias 的 pack 维度方向一致，是否惩罚交给 Alias+ 既有体系，这里不封禁、不踢人、不拦包。
+     */
+    private void hit(Player player, String owner) {
+        String me = Uuids.normalize(player.getUniqueId().toString());
+        store.addPackClaim(me, owner);
+    }
+
+    private void cleanup(UUID pid) {
+        expectSig.remove(pid);
+        planting.remove(pid);
+        deviceOf.remove(pid);
+        sentUuids.remove(pid);
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        UUID pid = event.getPlayer().getUniqueId();
+        cleanup(pid);
+        shim.unmanage(event.getPlayer());
+    }
+
+    private String randomSignature() {
+        // 每位独立随机 0/1 → 2^bits 种签名；撞了库里已有的签名就重新随机，从源头避免碰撞。
+        // 全 0 / 全 1 是退化值：全 0 正是"空缓存"的读回结果，当成签名会让任何清过缓存的设备
+        // 都匹配到它，直接排除。
+        java.security.SecureRandom rnd = new java.security.SecureRandom();
+        while (true) {
+            StringBuilder sb = new StringBuilder(bits);
+            for (int i = 0; i < bits; i++) sb.append(rnd.nextBoolean() ? '1' : '0');
+            if (sb.indexOf("0") < 0 || sb.indexOf("1") < 0) continue;
+            String sig = sb.toString();
+            if (store.getPackSignatureOwner(sig) == null) return sig;
+        }
+    }
+
+    private String deviceHash(Player player) {
+        try {
+            LoginChainData lcd = player.getLoginChainData();
+            if (lcd == null) return null;
+            String dev = lcd.getDeviceId();
+            if (dev == null || dev.isEmpty()) return null;
+            return Hashes.sha256(dev);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     private List<String> extractPackEntries(ResourcePackClientResponsePacket rp) {
         List<String> uuids = new ArrayList<>();
         try {
             Field f = ResourcePackClientResponsePacket.class.getDeclaredField("packEntries");
             f.setAccessible(true);
-            Object value = f.get(rp);
-            if (!(value instanceof Object[])) {
-                plugin.getLogger().warning("[Extract] unexpected packEntries type: " + (value == null ? "null" : value.getClass().getName()));
-                return null;
-            }
-            {
-                for (Object entry : (Object[]) value) {
-                    if (entry == null) continue;
-                    String str = entry.toString();
-                    if (str.contains("uuid=")) {
-                        String uuidStr = str.substring(str.indexOf("uuid=") + 5);
-                        if (uuidStr.contains(",")) uuidStr = uuidStr.substring(0, uuidStr.indexOf(","));
-                        uuids.add(uuidStr.trim().toLowerCase());
-                    }
+            Object v = f.get(rp);
+            if (!(v instanceof Object[])) return uuids;
+            for (Object entry : (Object[]) v) {
+                if (entry == null) continue;
+                String s = entry.toString();
+                if (s.contains("uuid=")) {
+                    String u = s.substring(s.indexOf("uuid=") + 5);
+                    if (u.contains(",")) u = u.substring(0, u.indexOf(","));
+                    uuids.add(u.trim().toLowerCase());
                 }
             }
         } catch (Exception e) {
-            plugin.getLogger().warning("[Extract] failed: " + e.getMessage());
-            return null;
+            plugin.getLogger().warning("[Pack] extractPackEntries failed: " + e.getMessage());
         }
         return uuids;
-    }
-
-    private String findOwnerByPackUuid(String packUuid, Map<String, String> assignedPacks) {
-        String target = packUuid.toLowerCase();
-        for (Map.Entry<String, String> entry : assignedPacks.entrySet())
-            if (entry.getValue().toLowerCase().equals(target)) return entry.getKey();
-        return null;
-    }
-
-    /* 首次检测通过：分配专属包并记住，下载阶段统一用它顶替 */
-    private void assignPack(Player player, String playerUuidStr) {
-        PlayerStore.PackAssignment assignment = store.ensurePackAssigned(playerUuidStr, player.getName());
-        String packUuid = assignment.packUuid;
-        if (assignment.fresh) this.freshPacks.add(player.getUniqueId());
-        FingerprintPack pack = getOrCreatePack(packUuid);
-
-        downloadShim.remember(player, pack);
-        sentPacks.remove(player.getUniqueId());
-    }
-
-    /* ================================================================== */
-    /*  指纹包生成与注册                                                   */
-    /* ================================================================== */
-
-    /** 配置重载后调用：包名或图标变了，已生成的包必须按新配置重做。 */
-    public void clearPackCache() {
-        packCache.clear();
-    }
-
-    private FingerprintPack getOrCreatePack(String packUuid) {
-        FingerprintPack existing = packCache.get(packUuid);
-        if (existing != null) return existing;
-        int stableIndex = Math.abs(packUuid.hashCode());
-        FingerprintPack pack = new FingerprintPack(UUID.fromString(packUuid), stableIndex,
-                plugin.getPackName(), plugin.getPackIcon());
-        packCache.put(packUuid, pack);
-        downloadShim.markFingerprint(pack.getPackId());
-        registerPackWithManager(pack);
-        return pack;
-    }
-
-    @SuppressWarnings("unchecked")
-    private void registerPackWithManager(FingerprintPack pack) {
-        try {
-            ResourcePackManager manager = plugin.getServer().getResourcePackManager();
-            if (manager == null) return;
-            try {
-                Field f = ResourcePackManager.class.getDeclaredField("allPacksById");
-                f.setAccessible(true);
-                ((Map<UUID, ResourcePack>) f.get(manager)).put(pack.getPackId(), pack);
-            } catch (NoSuchFieldException ignored) {}
-            try {
-                Field f = ResourcePackManager.class.getDeclaredField("resourcePacks");
-                f.setAccessible(true);
-                ((Set<ResourcePack>) f.get(manager)).add(pack);
-            } catch (NoSuchFieldException ignored) {}
-            try {
-                Field f = ResourcePackManager.class.getDeclaredField("resourcePacksById");
-                f.setAccessible(true);
-                ((Map<UUID, ResourcePack>) f.get(manager)).put(pack.getPackId(), pack);
-            } catch (NoSuchFieldException ignored) {}
-        } catch (Exception e) {
-            plugin.getLogger().warning("[Register] error: " + e.getMessage());
-        }
     }
 }

@@ -29,8 +29,10 @@ public class PunishManager {
 
     /** 封禁来源：自动检测项 + 开发者手动调用。 */
     public static final String SOURCE_ID_FORMAT = "IdFormat";
-    public static final String SOURCE_RESOURCE_PACK_SPOOF = "ResourcePackSpoof";
+    public static final String SOURCE_CLIENT_RANDOM_ID = "ClientRandomId";
     public static final String SOURCE_BLOB_CACHE = "BlobCache";
+    public static final String SOURCE_DEVICE_SPOOF = "DeviceSpoof";
+    public static final String SOURCE_ALT_MANAGER_SPOOF = "AltManagerSpoof";
     public static final String SOURCE_MANUAL = "Manual";
 
     private final AltDetector plugin;
@@ -134,11 +136,12 @@ public class PunishManager {
         String safeName = safePlayerName(p.name);
         if (safeName == null) {
             plugin.getLogger().warning("Punish skipped for " + p.uuid
-                    + ": player name contains characters command parsers split on: " + p.name);
+                    + ": player name contains quotes or braces: " + p.name);
             return;
         }
+        String playerArg = safeName.indexOf(' ') >= 0 ? "\"" + safeName + "\"" : safeName;
         String cmd = plugin.getPunishCommand()
-                .replace("%player%", safeName)
+                .replace("%player%", playerArg)
                 .replace("%uuid%", store.uuidOf(p.uuid));
         boolean ok;
         try {
@@ -179,14 +182,12 @@ public class PunishManager {
     }
 
 
-    /** 只接受玩家名校验允许的字符；含空格等分词字符时返回 null（跳过本次惩罚，避免封错人）。 */
+    /** 只拦命令分词器会吃掉的字符；名字带空格时用引号包起来。 */
     private static String safePlayerName(String name) {
         if (name == null || name.isEmpty()) return null;
         for (int i = 0; i < name.length(); i++) {
             char c = name.charAt(i);
-            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-                    || (c >= '0' && c <= '9') || c == '_';
-            if (!ok) return null;
+            if (c == '"' || c == '{' || c == '}') return null;
         }
         return name;
     }

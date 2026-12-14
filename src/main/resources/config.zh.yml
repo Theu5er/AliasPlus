@@ -7,11 +7,17 @@ checks:
   IdFormat: true
   SelfSignedId: true
   ClientRandomId: true
-  NetworkID: true       # 仅当客户端支持 NetherNet 且服务端启用 NetherNet 时有效
-  # 注意：启用后客户端会在游戏目录的 packcache/resource 下产生多个文件夹。
-  ResourcePackCache: true
-  # 仅在 ResourcePackCache 为 true 时生效
-  ResourcePackSpoof: true
+  NetworkID:
+    enabled: true
+    spoof: true
+  SkinId:
+    enabled: true
+    spoof: true
+  # ResourcePackCache会导致客户端会在游戏目录的
+  # packcache/resource 下产生几个无用文件夹
+  ResourcePackCache:
+    enabled: true
+    bits: 16      # 包数=位数；每位随机 0/1，共 2^16=65536 种签名
   BlobCache: true
 
 # 客户端资源包列表中显示的名称；图标读取插件目录下的 icon.png（可选）
@@ -19,20 +25,8 @@ pack-name: "Test"
 
 # 指纹有效期（天）。0 = 永不过期，所有指纹一直参与检测
 expire:
-  ResourcePackCache: 7
   BlobCache: 7
 
-strictmode: true
-# 严格模式
-#   true  = 单向：只显示谁缓存/命中了目标玩家的指纹
-#   false = 双向：同时显示目标玩家缓存/命中了谁的指纹
-#
-# ResourcePackCache 与 BlobCache 依赖客户端回复，命中记录存在被伪造的可能。
-# 实践中影响不大：除非关闭严格模式，关联是单向的；伪造命中最终只会封掉伪造者自己，
-# 或者一个已经被封禁的账号。想栽赃别人也做不到。
-
-
-# 排查日志开关，仅在排障时打开
 debug:
   blobcache: false
 punish:

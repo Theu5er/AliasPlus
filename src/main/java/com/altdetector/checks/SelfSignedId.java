@@ -35,7 +35,9 @@ public final class SelfSignedId {
             String selfSigned = rawData.get(RAW_KEY).getAsString();
             if (plugin.idFormatEnabled() && !IdFormat.isValidSelfSignedId(selfSigned)) return true;
 
-            identifiers.put(RAW_KEY, Hashes.sha256(selfSigned));
+            String hashed = Hashes.sha256(selfSigned);
+            if (hashed == null) return false;
+            identifiers.put(RAW_KEY, hashed);
         } catch (Exception ignored) {
             // 与拆分前的行为一致：原始登录数据结构异常时不处理该维度
         }

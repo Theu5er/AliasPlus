@@ -118,6 +118,7 @@ public class AliasCommand extends Command {
         Set<String> selfMatches = related.get("SelfSignedId");
         Set<String> clientMatches = related.get("ClientRandomId");
         Set<String> networkMatches = related.get("NetworkID");
+        Set<String> skinMatches = related.get("SkinId");
         // ResourcePackCache 与 BlobCache 两行都展示"主账号"（目标命中了谁的指纹，即它挂在谁
         // 名下），与查询 API（getRelatedByDimension 的单向 pack/blob）方向不同，后者保持不变
         Set<String> packMatches = plugin.getPackMains(targetUuid);
@@ -126,8 +127,8 @@ public class AliasCommand extends Command {
         sender.sendMessage("§l--" + targetName + "'s accounts (" + display + ")--");
 
         boolean hasAny = !deviceMatches.isEmpty() || !selfMatches.isEmpty()
-                || !clientMatches.isEmpty() || !networkMatches.isEmpty() || !packMatches.isEmpty()
-                || !blobRelated.isEmpty();
+                || !clientMatches.isEmpty() || !networkMatches.isEmpty() || !skinMatches.isEmpty()
+                || !packMatches.isEmpty() || !blobRelated.isEmpty();
 
         if (hasAny) {
             // 一次取全量快照给下面几行复用，避免每个关联账号各查一遍
@@ -141,6 +142,8 @@ public class AliasCommand extends Command {
                 sender.sendMessage("§l§cClientRandomId: §r§7" + formatUuids(clientMatches, nameDup, players));
             if (!networkMatches.isEmpty())
                 sender.sendMessage("§l§cNetworkID: §r§7" + formatUuids(networkMatches, nameDup, players));
+            if (!skinMatches.isEmpty())
+                sender.sendMessage("§l§cSkinId: §r§7" + formatUuids(skinMatches, nameDup, players));
             if (!packMatches.isEmpty())
                 sender.sendMessage("§l§cResourcePackCache by §r§7" + formatUuids(packMatches, nameDup, players));
             if (!blobRelated.isEmpty())

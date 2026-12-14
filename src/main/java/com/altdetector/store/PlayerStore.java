@@ -24,15 +24,20 @@ import java.util.UUID;
  */
 public class PlayerStore {
 
-    /** 8 个检测维度，顺序与 config.yml 的 checks 段一致。 */
+    /** 参与封禁统计的检测维度，顺序与 config.yml 的 checks 段一致。 */
     private static final String[] BAN_DIMENSIONS =
             {"DeviceId", "IdFormat", "SelfSignedId", "ClientRandomId", "NetworkID",
-                    "ResourcePackCache", "ResourcePackSpoof", "BlobCache"};
-    /** 存放在 identifiers 里、可在小号身上统计覆盖的四个身份维度。 */
+                    "SkinId", "ResourcePackCache", "BlobCache",
+                    "DeviceSpoof", "AltManagerSpoof"};
+    /** 存放在 identifiers 里、可在小号身上统计覆盖的身份维度。 */
     private static final String[] ALT_IDENTIFIER_DIMENSIONS =
-            {"DeviceId", "SelfSignedId", "ClientRandomId", "NetworkID"};
-    /** 会主动封人的三个检测项。 */
-    private static final String[] ALT_BAN_SOURCES = {"IdFormat", "ResourcePackSpoof", "BlobCache"};
+            {"DeviceId", "SelfSignedId", "ClientRandomId", "NetworkID", "SkinId"};
+    /** 保留历史取值的三个维度：玩家换 ID 后旧值仍然能关联到同一个人。 */
+    private static final Set<String> ALT_IDENTIFIER_HISTORY =
+            Set.of("DeviceId", "SelfSignedId", "ClientRandomId");
+    /** 会主动封人的检测项（按登录数据判格式/伪造，不看历史关联）。 */
+    private static final String[] ALT_BAN_SOURCES =
+            {"IdFormat", "BlobCache", "DeviceSpoof", "AltManagerSpoof"};
 
     /** 开发者手动调用封禁的来源标识。 */
     private static final String SOURCE_MANUAL = "Manual";
@@ -40,14 +45,6 @@ public class PlayerStore {
     /** 标识符列宽，与 SqlSchema 保持一致；超长值直接丢弃，不让一条脏数据拖垮整次登录写入。 */
     private static final int IDENTIFIER_KIND_MAX_LENGTH = 32;
     private static final int IDENTIFIER_VALUE_MAX_LENGTH = 128;
-
-    /** 允许拼接进 SQL 的表名，只接受这些字面量，杜绝把外部输入带进语句。 */
-    private static final Set<String> SINGLETON_TABLES = Set.of("packs", "blobs");
-    private static final Set<String> CLAIM_TABLES = Set.of("pack_claims", "blob_claims");
-
-    /** 按 uuid 直接归属玩家的表，老键改名时整行迁走。 */
-    private static final String[] LEGACY_OWNED_TABLES =
-            {"aliases", "identifiers", "packs", "blobs", "flags", "players"};
 
     private static final long TOUCH_INTERVAL_MS = 3600_000L;
 
@@ -154,35 +151,6 @@ public class PlayerStore {
         return claims;
     }
 
-    /** 有效期内（ttlMs <= 0 表示不判过期）的包映射：owner -> pack uuid。 */
-    public synchronized Map<String, String> getActivePacks(long ttlMs) {
-        Map<String, String> active = new LinkedHashMap<>();
-        String sql = "SELECT uuid, pack_uuid FROM packs"
-                + (ttlMs > 0 ? " WHERE ts > 0 AND ts >= ?" : "");
-        try (PreparedStatement statement = this.connection.prepareStatement(sql)) {
-            if (ttlMs > 0) statement.setLong(1, System.currentTimeMillis() - ttlMs);
-            try (ResultSet resultSet = statement.executeQuery()) {
-                while (resultSet.next()) {
-                    active.put(resultSet.getString(1), resultSet.getString(2));
-                }
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to load active packs", e);
-        }
-        return active;
-    }
-
-    /** 精确查该玩家的指纹包 uuid；不带时间过滤，查不到返回 null。 */
-    public synchronized String findPackUuid(String playerUuid) {
-        String key = Uuids.normalize(playerUuid);
-        if (key.isEmpty()) return null;
-        return readString("SELECT pack_uuid FROM packs WHERE uuid = ?", key);
-    }
-
-    public synchronized boolean isPackConfirmed(String playerUuid) {
-        return readFlag("SELECT confirmed FROM packs WHERE uuid = ?", Uuids.normalize(playerUuid));
-    }
-
     public synchronized boolean isPunishedFlagged(String playerUuid) {
         return readFlag("SELECT punished FROM flags WHERE uuid = ?", Uuids.normalize(playerUuid));
     }
@@ -216,44 +184,14 @@ public class PlayerStore {
         return collisions;
     }
 
-    /**
-     * 找到同名且尚未完成初始化的空壳记录所持有的包。
-     *
-     * <p>空壳 = 没有历史名字、也没有任何标识符，但有包分配。
-     */
-    public synchronized String findAdoptableShellPack(String playerName, String excludeUuid) {
-        if (playerName == null || playerName.isEmpty()) return null;
-        String excluded = Uuids.normalize(excludeUuid);
-        String sql = "SELECT p.uuid, p.pack_uuid FROM packs p"
-                + " JOIN players pl ON pl.uuid = p.uuid"
-                + " WHERE LOWER(pl.name) = ? AND p.uuid <> ?"
-                + " AND NOT EXISTS (SELECT 1 FROM aliases a WHERE a.uuid = p.uuid)"
-                + " AND NOT EXISTS (SELECT 1 FROM identifiers i WHERE i.uuid = p.uuid)";
-        try (PreparedStatement statement = this.connection.prepareStatement(sql)) {
-            statement.setString(1, playerName.toLowerCase());
-            statement.setString(2, excluded);
-            try (ResultSet resultSet = statement.executeQuery()) {
-                if (resultSet.next()) return resultSet.getString(2);
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to find adoptable shell pack", e);
-        }
-        return null;
-    }
-
     /* ================================================================== */
     /*  写入                                                              */
     /* ================================================================== */
 
-    /**
-     * 一次事务写入登录档案：档案、历史名字、标识符。
-     *
-     * @return 被并入当前键的老键（老版本遗留），无则 null
-     */
-    public synchronized String storeLogin(String playerUuid, String playerName, Map<String, String> identifiers) {
+    /** 一次事务写入登录档案：档案、历史名字、标识符。 */
+    public synchronized void storeLogin(String playerUuid, String playerName, Map<String, String> identifiers) {
         String key = Uuids.normalize(playerUuid);
-        if (key.isEmpty() || playerName == null) return null;
-        String adopted = adoptLegacy(key);
+        if (key.isEmpty() || playerName == null) return;
         try {
             this.connection.setAutoCommit(false);
             upsertPlayer(key, playerName);
@@ -270,7 +208,6 @@ public class PlayerStore {
         } finally {
             restoreAutoCommit();
         }
-        return adopted;
     }
 
     public synchronized void storeIdentifier(String kind, String value, String playerUuid) {
@@ -302,42 +239,6 @@ public class PlayerStore {
         }
     }
 
-    /** 包分配结果：fresh=true 表示本次是新随机分配，客户端不可能预先拥有。 */
-    public static final class PackAssignment {
-        public final String packUuid;
-        public final boolean fresh;
-
-        PackAssignment(String packUuid, boolean fresh) {
-            this.packUuid = packUuid;
-            this.fresh = fresh;
-        }
-    }
-
-    /** 分配（或复用）该玩家的指纹包。 */
-    public synchronized PackAssignment ensurePackAssigned(String playerUuid, String playerName) {
-        String key = Uuids.normalize(playerUuid);
-        try {
-            upsertPlayer(key, playerName == null || playerName.isEmpty() ? key : playerName);
-            String existing = readString("SELECT pack_uuid FROM packs WHERE uuid = ?", key);
-            if (existing != null && !existing.isEmpty()) return new PackAssignment(existing, false);
-            String created = UUID.randomUUID().toString();
-            try (PreparedStatement statement = this.connection.prepareStatement(
-                    "MERGE INTO packs (uuid, pack_uuid, confirmed, ts) KEY (uuid) VALUES (?, ?, 0, ?)")) {
-                statement.setString(1, key);
-                statement.setString(2, created);
-                statement.setLong(3, System.currentTimeMillis());
-                statement.executeUpdate();
-            }
-            return new PackAssignment(created, true);
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to assign pack: " + key, e);
-        }
-    }
-
-    public synchronized void markPackConfirmed(String playerUuid) {
-        execute("UPDATE packs SET confirmed = 1 WHERE uuid = ?", Uuids.normalize(playerUuid));
-    }
-
     public synchronized void markPunished(String playerUuid) {
         String key = Uuids.normalize(playerUuid);
         if (key.isEmpty()) return;
@@ -350,20 +251,62 @@ public class PlayerStore {
         }
     }
 
-    /** 删掉尚未确认的包分配；没有包记录时返回 false。 */
-    public synchronized boolean removeUnconfirmedPack(String playerUuid) {
+    /* ---------- 资源包位签名（每账号一个签名，签名↔设备↔账号） ---------- */
+
+    /** 该账号的位签名（01 串），没有则 null。 */
+    public synchronized String getPackSignature(String playerUuid) {
         String key = Uuids.normalize(playerUuid);
+        if (key.isEmpty()) return null;
+        return readString("SELECT signature FROM pack_sig WHERE uuid = ?", key);
+    }
+
+    /** 该签名归属的账号 uuid；没有则 null。 */
+    public synchronized String getPackSignatureOwner(String signature) {
+        if (signature == null || signature.isEmpty()) return null;
+        return readString("SELECT uuid FROM pack_sig WHERE signature = ? LIMIT 1", signature);
+    }
+
+    /** 按设备哈希精确查签名（门禁用，不判时间）；没有则 null。 */
+    public synchronized String getPackSignatureByDevice(String deviceHash) {
+        if (deviceHash == null || deviceHash.isEmpty()) return null;
+        return readString("SELECT signature FROM pack_sig WHERE device_id = ? LIMIT 1", deviceHash);
+    }
+
+    /** 该账号是否已做过首次资源包检测。 */
+    public synchronized boolean isPackDone(String playerUuid) {
+        String key = Uuids.normalize(playerUuid);
+        if (key.isEmpty()) return false;
+        return readLong("SELECT ts FROM pack_done WHERE uuid = ?", key) != null;
+    }
+
+    /** 标记该账号已完成首次资源包检测，之后不再下发指纹包。 */
+    public synchronized void markPackDone(String playerUuid) {
+        String key = Uuids.normalize(playerUuid);
+        if (key.isEmpty()) return;
         try (PreparedStatement statement = this.connection.prepareStatement(
-                "DELETE FROM packs WHERE uuid = ? AND confirmed = 0")) {
+                "MERGE INTO pack_done (uuid, ts) KEY (uuid) VALUES (?, ?)")) {
             statement.setString(1, key);
-            return statement.executeUpdate() > 0;
+            statement.setLong(2, System.currentTimeMillis());
+            statement.executeUpdate();
         } catch (SQLException e) {
-            throw new IllegalStateException("Failed to remove pack: " + key, e);
+            throw new IllegalStateException("Failed to mark pack done: " + key, e);
         }
     }
 
-    public synchronized void touchPack(String playerUuid) {
-        touch("packs", Uuids.normalize(playerUuid));
+    /** 登记账号位签名；已有则只刷新 device/时间，签名不变（签名是设备指纹，不能随便改）。 */
+    public synchronized void registerPackSignature(String playerUuid, String signature, String deviceHash) {
+        String key = Uuids.normalize(playerUuid);
+        if (key.isEmpty() || signature == null || signature.isEmpty()) return;
+        try (PreparedStatement statement = this.connection.prepareStatement(
+                "MERGE INTO pack_sig (uuid, signature, device_id, ts) KEY (uuid) VALUES (?, ?, ?, ?)")) {
+            statement.setString(1, key);
+            statement.setString(2, signature);
+            statement.setString(3, deviceHash == null ? "" : deviceHash);
+            statement.setLong(4, System.currentTimeMillis());
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to register pack signature: " + key, e);
+        }
     }
 
     public synchronized void touchBlob(String playerUuid) {
@@ -454,21 +397,6 @@ public class PlayerStore {
     }
 
     private void fillPacks(Map<String, Map<String, Object>> records, String only) throws SQLException {
-        String sql = "SELECT uuid, pack_uuid, confirmed, ts FROM packs" + (only == null ? "" : " WHERE uuid = ?");
-        try (PreparedStatement statement = this.connection.prepareStatement(sql)) {
-            if (only != null) statement.setString(1, only);
-            try (ResultSet resultSet = statement.executeQuery()) {
-                while (resultSet.next()) {
-                    Map<String, Object> record = records.get(resultSet.getString(1));
-                    if (record == null) continue;
-                    Map<String, Object> pack = packOf(record);
-                    pack.put("uuid", resultSet.getString(2));
-                    pack.put("confirmed", resultSet.getInt(3) != 0);
-                    long ts = resultSet.getLong(4);
-                    if (ts > 0) pack.put("ts", ts);
-                }
-            }
-        }
         try (PreparedStatement statement = this.connection.prepareStatement(
                 "SELECT owner, claimer FROM pack_claims" + (only == null ? "" : " WHERE owner = ?"))) {
             if (only != null) statement.setString(1, only);
@@ -548,61 +476,6 @@ public class PlayerStore {
         return (List<String>) section.computeIfAbsent("claimed_by", ignored -> new ArrayList<String>());
     }
 
-    /** 老版本可能把档案存在别的键下（例如按名字或旧格式），把它的全部关联数据并入当前键。 */
-    private String adoptLegacy(String key) {
-        // 只认壳记录：有包分配但从未完成登录（没有历史名字、没有标识符）。
-        // 有 aliases 说明那个账号真的登录过，同名也只是重名，不是同一个人，不能吞并。
-        String legacy = readString("SELECT p.uuid FROM players p WHERE p.uuid <> ?"
-                + " AND p.name = (SELECT name FROM players WHERE uuid = ?)"
-                + " AND NOT EXISTS (SELECT 1 FROM aliases a WHERE a.uuid = p.uuid)"
-                + " AND NOT EXISTS (SELECT 1 FROM identifiers i WHERE i.uuid = p.uuid)", key, key);
-        if (legacy == null) return null;
-
-        try {
-            this.connection.setAutoCommit(false);
-
-            // 历史名字：并集
-            execute("MERGE INTO aliases KEY (uuid, alias_name)"
-                    + " SELECT ?, alias_name FROM aliases WHERE uuid = ?", key, legacy);
-
-            // 标识符：当前键已有同 kind 的保留自己的，缺的才补
-            execute("INSERT INTO identifiers (uuid, kind, id_value, ts)"
-                    + " SELECT ?, kind, id_value, ts FROM identifiers WHERE uuid = ?"
-                    + " AND kind NOT IN (SELECT kind FROM identifiers WHERE uuid = ?)", key, legacy, key);
-
-            // 一人一条的表：当前键没有记录时才补，别覆盖这次登录刚写下的东西
-            copyIfAbsent("packs", "pack_uuid, confirmed, ts", key, legacy);
-            copyIfAbsent("blobs", "blob_id, ts", key, legacy);
-
-            // 惩罚标记取并集：老记录惩罚过就给当前键补一行，当前键没有行时靠 MERGE 插入
-            execute("MERGE INTO flags KEY (uuid)"
-                    + " SELECT ?, 1 FROM flags WHERE uuid = ? AND punished = 1", key, legacy);
-
-            // 命中关系：owner 和 claimer 两侧都要换键，否则另一头悬空
-            mergeClaims("pack_claims", key, legacy);
-            mergeClaims("blob_claims", key, legacy);
-
-            for (String table : LEGACY_OWNED_TABLES) {
-                execute("DELETE FROM " + table + " WHERE uuid = ?", legacy);
-            }
-            this.connection.commit();
-            return legacy;
-        } catch (SQLException | RuntimeException e) {
-            rollbackQuietly();
-            throw new IllegalStateException("Failed to adopt legacy record: " + key, e);
-        } finally {
-            restoreAutoCommit();
-        }
-    }
-
-    /** 一人一条的表：把老记录的字段补进当前键，当前键已有数据时保留自己的。 */
-    private void copyIfAbsent(String table, String columns, String key, String legacy) {
-        if (!SINGLETON_TABLES.contains(table)) throw new IllegalArgumentException("Unexpected table: " + table);
-        execute("INSERT INTO " + table + " (uuid, " + columns + ")"
-                + " SELECT ?, " + columns + " FROM " + table + " WHERE uuid = ?"
-                + " AND NOT EXISTS (SELECT 1 FROM " + table + " WHERE uuid = ?)", key, legacy, key);
-    }
-
     /* ================================================================== */
     /*  封禁记录                                                           */
     /* ================================================================== */
@@ -649,28 +522,13 @@ public class PlayerStore {
             Long value = readLong("SELECT COUNT(DISTINCT uuid) FROM identifiers WHERE kind = ? AND uuid IN " + alts, kind);
             counts.put(kind, value == null ? 0 : value.intValue());
         }
-        Long packs = readLong("SELECT COUNT(DISTINCT uuid) FROM packs WHERE uuid IN " + alts, new Object[0]);
+        Long packs = readLong("SELECT COUNT(DISTINCT uuid) FROM pack_sig WHERE uuid IN " + alts, new Object[0]);
         counts.put("ResourcePackCache", packs == null ? 0 : packs.intValue());
         for (String source : ALT_BAN_SOURCES) {
-            // 旧库里来源名是 DeviceIdFormat，改名后要一并认，否则历史封禁记录会在 -stats 里凭空消失
-            Long value = "IdFormat".equals(source)
-                    ? readLong("SELECT COUNT(*) FROM ban_records WHERE source IN ('IdFormat', 'DeviceIdFormat') AND trigger_uuid IS NOT NULL", new Object[0])
-                    : readLong("SELECT COUNT(*) FROM ban_records WHERE source = ? AND trigger_uuid IS NOT NULL", source);
+            Long value = readLong("SELECT COUNT(*) FROM ban_records WHERE source = ? AND trigger_uuid IS NOT NULL", source);
             counts.put(source, value == null ? 0 : value.intValue());
         }
         return counts;
-    }
-
-    /** 命中关系表：老键在两侧都换成当前键，再清掉老键的行。 */
-    private void mergeClaims(String table, String key, String legacy) {
-        if (!CLAIM_TABLES.contains(table)) throw new IllegalArgumentException("Unexpected table: " + table);
-        // 老键作为 owner 的那些命中（claimer 已经是当前键的会自命中，排除）
-        execute("MERGE INTO " + table + " KEY (owner, claimer)"
-                + " SELECT ?, claimer FROM " + table + " WHERE owner = ? AND claimer <> ?", key, legacy, key);
-        // 老键作为 claimer 的那些命中；owner 为当前键的行是上一步插进来的，排除掉防止自命中
-        execute("MERGE INTO " + table + " KEY (owner, claimer)"
-                + " SELECT owner, ? FROM " + table + " WHERE claimer = ? AND owner <> ?", key, legacy, key);
-        execute("DELETE FROM " + table + " WHERE owner = ? OR claimer = ?", legacy, legacy);
     }
 
     private void upsertPlayer(String key, String name) {
@@ -694,8 +552,12 @@ public class PlayerStore {
         if (kind == null || kind.isEmpty() || value == null || value.isEmpty()) return;
         if (key.isEmpty()) return;
         if (kind.length() > IDENTIFIER_KIND_MAX_LENGTH || value.length() > IDENTIFIER_VALUE_MAX_LENGTH) return;
+        // 只有最新值有意义的维度先清掉旧行，否则表会随着改值无限增长
+        if (!ALT_IDENTIFIER_HISTORY.contains(kind)) {
+            execute("DELETE FROM identifiers WHERE uuid = ? AND kind = ?", key, kind);
+        }
         try (PreparedStatement statement = this.connection.prepareStatement(
-                "MERGE INTO identifiers (uuid, kind, id_value, ts) KEY (uuid, kind) VALUES (?, ?, ?, ?)")) {
+                "MERGE INTO identifiers (uuid, kind, id_value, ts) KEY (uuid, kind, id_value) VALUES (?, ?, ?, ?)")) {
             statement.setString(1, key);
             statement.setString(2, kind);
             statement.setString(3, value);
@@ -704,6 +566,40 @@ public class PlayerStore {
         }
     }
 
+    /** 读上一次登录时的取值，key 为 uuid。 */
+    public synchronized Map<String, String> loadLoginSnapshot(String key) {
+        Map<String, String> snapshot = new LinkedHashMap<>();
+        try (PreparedStatement statement = this.connection.prepareStatement(
+                "SELECT kind, id_value FROM login_snapshot WHERE uuid = ?")) {
+            statement.setString(1, key);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    snapshot.put(resultSet.getString(1), resultSet.getString(2));
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Snapshot read failed", e);
+        }
+        return snapshot;
+    }
+
+    /** 把本次登录的取值存为快照，供下次登录比对。 */
+    public synchronized void saveLoginSnapshot(String key, Map<String, String> values) {
+        try (PreparedStatement statement = this.connection.prepareStatement(
+                "MERGE INTO login_snapshot (uuid, kind, id_value, ts) KEY (uuid, kind) VALUES (?, ?, ?, ?)")) {
+            long now = System.currentTimeMillis();
+            for (Map.Entry<String, String> entry : values.entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null) continue;
+                statement.setString(1, key);
+                statement.setString(2, entry.getKey());
+                statement.setString(3, entry.getValue());
+                statement.setLong(4, now);
+                statement.executeUpdate();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Snapshot write failed", e);
+        }
+    }
     /** 写盘节流：一小时内重复刷新不落盘。 */
     private void touch(String table, String key) {
         try {

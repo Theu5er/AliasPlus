@@ -10,7 +10,7 @@ import java.util.Map;
  * ClientRandomId 维度：采集客户端随机标识。
  *
  * <p>取值 0 视为客户端未提供真实值（gophertunnel 在 dial.go 里同样把 0 当作未设置），
- * 开关打开时拒绝入库并触发惩罚。
+ * 命中后不入库，由本维度自己的来源触发惩罚，不再计入 IdFormat。
  */
 public final class ClientRandomId {
 
@@ -26,7 +26,7 @@ public final class ClientRandomId {
         if (!plugin.clientRandomEnabled()) return false;
 
         long clientId = data.getClientId();
-        if (plugin.idFormatEnabled() && !IdFormat.isValidClientRandomId(clientId)) return true;
+        if (clientId == 0) return true;
 
         identifiers.put("ClientRandomId", Hashes.sha256(String.valueOf(clientId)));
         return false;

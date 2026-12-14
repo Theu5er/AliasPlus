@@ -10,30 +10,34 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * 指纹资源包：以 pack uuid 派生确定性内容（仅含 manifest 的最小 zip），
- * 客户端缓存后即成为该设备的"该账号玩过"凭证。
+ * 资源包指纹包：固定池里每个包代表一个 bit。
+ *
+ * <p>检测包（bit=1，filler=false）用完整合法 manifest，能进客户端缓存账本、下次被跳过，
+ * 作为"这一位是 1"的凭证；占位包（bit=0，filler=true）用非法 manifest，只在清单里占住
+ * 位置、下载后不进缓存账本。两类包 uuid 不同，靠 uuid 隔离——bit=0 的包即便被下载，
+ * 缓存的也是占位 uuid，不污染检测位。
  */
-public class FingerprintPack implements ResourcePack {
+public final class FingerprintPack implements ResourcePack {
+
     private final UUID packId;
     private final String packName;
-    private final String packVersion;
-    private final int packIndex;
-    private final byte[] packData;
+    private final byte[] data;
     private final byte[] sha256;
 
-    public FingerprintPack(UUID packId, int packIndex, String packName, byte[] iconData) {
-        this.packId = packId;
-        this.packIndex = packIndex;
+    public FingerprintPack(int bit, String packName, boolean filler, byte[] iconData) {
         this.packName = (packName == null || packName.isEmpty()) ? "Test" : packName;
-        this.packVersion = "1.0.0";
-        this.packData = generatePackData(packId, this.packName, iconData);
-        this.sha256 = computeSha256(this.packData);
+        String prefix = filler ? "AliasPackFiller:" : "AliasPackSig:";
+        // nameUUIDFromBytes 确定性：同一 bit 永远得到同一 uuid，跨重启稳定
+        this.packId = UUID.nameUUIDFromBytes((prefix + bit).getBytes(StandardCharsets.UTF_8));
+        this.data = filler ? fillerData() : legalManifest(this.packId, this.packName, iconData);
+        this.sha256 = sha256(data);
     }
 
-    private static byte[] generatePackData(UUID packId, String packName, byte[] iconData) {
+    /** 检测包内容：完整合法 manifest，uuid 必须等于包真实 packId，才能进缓存账本。 */
+    private static byte[] legalManifest(UUID packId, String packName, byte[] iconData) {
         String moduleUuid = new UUID(
-                packId.getMostSignificantBits() ^ 0xDEAD,
-                packId.getLeastSignificantBits() ^ 0xBEEF
+                packId.getMostSignificantBits() ^ 0xDEADL,
+                packId.getLeastSignificantBits() ^ 0xBEEFL
         ).toString();
         String manifest = "{"
                 + "\"format_version\":2,"
@@ -50,44 +54,79 @@ public class FingerprintPack implements ResourcePack {
                 + "\"version\":[1,0,0]"
                 + "}]"
                 + "}";
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
-            ZipEntry entry = new ZipEntry("manifest.json");
-            zos.putNextEntry(entry);
-            zos.write(manifest.getBytes(StandardCharsets.UTF_8));
-            zos.closeEntry();
-            if (iconData != null && iconData.length > 0) {
-                zos.putNextEntry(new ZipEntry("pack_icon.png"));
-                zos.write(iconData);
-                zos.closeEntry();
-            }
-        } catch (Exception e) { throw new RuntimeException("Failed to build resource pack", e); }
-        return baos.toByteArray();
+        return buildZip(manifest, iconData);
     }
 
-    /** manifest 是手拼的 JSON，名称里的引号和反斜杠要转义。 */
+    /** 占位包内容：非法 manifest，下载但不进缓存账本。 */
+    private static byte[] fillerData() {
+        return buildZip("{\"a\":1}", null);
+    }
+
     private static String escapeJson(String text) {
         return text.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
-    private static byte[] computeSha256(byte[] data) {
-        try { return MessageDigest.getInstance("SHA-256").digest(data); }
-        catch (Exception e) { throw new RuntimeException("SHA-256 failed", e); }
+    public static byte[] sha256(byte[] data) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(data);
+        } catch (Exception e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
-    @Override public String getPackName() { return packName; }
-    @Override public UUID getPackId() { return packId; }
-    @Override public String getPackVersion() { return packVersion; }
-    @Override public int getPackSize() { return packData.length; }
-    @Override public byte[] getSha256() { return sha256.clone(); }
+    private static byte[] buildZip(String manifestJson, byte[] iconData) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(out)) {
+            zip.putNextEntry(new ZipEntry("manifest.json"));
+            zip.write(manifestJson.getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            if (iconData != null && iconData.length > 0) {
+                zip.putNextEntry(new ZipEntry("pack_icon.png"));
+                zip.write(iconData);
+                zip.closeEntry();
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("build resource pack failed", e);
+        }
+        return out.toByteArray();
+    }
+
+    /** 该包的实际字节内容（Shim 按 uuid 取用）。 */
+    public byte[] getData() {
+        return data;
+    }
+
+    @Override
+    public String getPackName() {
+        return packName;
+    }
+
+    @Override
+    public UUID getPackId() {
+        return packId;
+    }
+
+    @Override
+    public String getPackVersion() {
+        return "1.0.0";
+    }
+
+    @Override
+    public int getPackSize() {
+        return data.length;
+    }
+
+    @Override
+    public byte[] getSha256() {
+        return sha256.clone();
+    }
 
     @Override
     public byte[] getPackChunk(int off, int len) {
-        int size = packData.length;
-        int readLen = Math.min(len, size - off);
+        int readLen = Math.min(len, data.length - off);
         if (readLen <= 0) return new byte[0];
         byte[] chunk = new byte[readLen];
-        System.arraycopy(packData, off, chunk, 0, readLen);
+        System.arraycopy(data, off, chunk, 0, readLen);
         return chunk;
     }
 }

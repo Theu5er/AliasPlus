@@ -11,6 +11,8 @@ import com.altdetector.checks.blob_cache.BlobDetector;
 import com.altdetector.checks.ClientRandomId;
 import com.altdetector.checks.DeviceId;
 import com.altdetector.checks.SelfSignedId;
+import com.altdetector.checks.SkinId;
+import com.altdetector.checks.SpoofDetector;
 import com.altdetector.command.AliasCommand;
 import com.altdetector.checks.IdFormat;
 import com.altdetector.util.Uuids;
@@ -74,8 +76,6 @@ public class AltDetector extends PluginBase implements Listener {
         }
         this.config = new Config(cfgFile, Config.YAML);
 
-        if (!this.config.exists("checks")) migrateLegacyKeys();
-
         this.packAllowedByServer = this.getServer().getForceResources();
         if (!this.packAllowedByServer) {
             this.getLogger().warning("force-resources is off in server.properties; ResourcePackCache detection disabled");
@@ -103,7 +103,12 @@ public class AltDetector extends PluginBase implements Listener {
 
         this.networkIdDetector = new NetworkIdDetector(this, store);
 
-        this.packDetector = new PackDetector(this, store);
+        // 资源包指纹维度：固定包池位签名实现，签名与命中都存主库 aliasdb。
+        int bits = Math.max(4, Math.min(30, this.config.getInt("checks.ResourcePackCache.bits", 16)));
+        this.packDetector = new PackDetector(this, store, bits, this.packIcon);
+
+        this.getServer().getPluginManager()
+                .registerEvents(new SpoofDetector(this, store), this);
 
         this.punishManager = new PunishManager(this, store);
         this.punishManager.start();
@@ -115,20 +120,6 @@ public class AltDetector extends PluginBase implements Listener {
         this.getServer().getPluginManager().registerEvents(this.networkIdDetector, this);
 
         this.getServer().getCommandMap().register("alias", new AliasCommand(this, store));
-    }
-
-    /* 老版本平铺配置 → 新结构：只写内存不落盘，避免覆盖带注释的模板 */
-    private void migrateLegacyKeys() {
-        config.set("checks.DeviceId", true);
-        config.set("checks.IdFormat", true);
-        config.set("checks.SelfSignedId", true);
-        config.set("checks.ClientRandomId", true);
-        config.set("checks.NetworkID", config.getBoolean("networkid-enabled", true));
-        config.set("checks.ResourcePackCache", config.getBoolean("packcache-enabled", true));
-        config.set("checks.BlobCache", config.getBoolean("blobcache-enabled", true));
-        config.set("checks.ResourcePackSpoof", true);
-        if (!config.exists("strictmode")) config.set("strictmode", true);
-        config.set("punish.command", config.getString("punish-command", "ban %player% Alt account detected"));
     }
 
     @Override
@@ -144,7 +135,7 @@ public class AltDetector extends PluginBase implements Listener {
 
     /**
      * 重载配置。开关、天数、惩罚命令这些每次使用都现读配置项，重载后立即生效；
-     * 包名和图标在生成包时就固化了，所以要把已生成的包清掉重做；
+     * 包名、图标、位数在生成包时就固化了，重载不会重建包，改这些需要重启服务器；
      * Blob 的内存指纹表是按 expire 窗口载入的，改了天数必须重新加载才准。
      *
      * @return 是否成功读到配置文件
@@ -171,7 +162,6 @@ public class AltDetector extends PluginBase implements Listener {
             }
         }
 
-        if (this.packDetector != null) this.packDetector.clearPackCache();
         if (this.blobDetector != null) this.blobDetector.loadData();
         return true;
     }
@@ -181,11 +171,15 @@ public class AltDetector extends PluginBase implements Listener {
     /* ================================================================== */
 
     public boolean packEnabled() {
-        return this.packAllowedByServer && this.config.getBoolean("checks.ResourcePackCache", true);
+        return this.packAllowedByServer && this.config.getBoolean("checks.ResourcePackCache.enabled", true);
     }
 
     public boolean blobEnabled() {
         return this.config.getBoolean("checks.BlobCache", true);
+    }
+
+    public boolean skinIdEnabled() {
+        return this.config.getBoolean("checks.SkinId.enabled", true);
     }
 
     /** BlobCache 排查日志开关，debug.blobcache=true 时输出带 [blob-debug] 前缀的详细链路。 */
@@ -202,16 +196,6 @@ public class AltDetector extends PluginBase implements Listener {
         return this.packName;
     }
 
-    /** 资源包图标（插件目录下的 icon.png）；没有则为 null。 */
-    public byte[] getPackIcon() {
-        return this.packIcon;
-    }
-
-    /** 资源包指纹有效期（毫秒）；配置为 0 表示不判过期。 */
-    public long getPackExpireMs() {
-        return Math.max(0, this.config.getInt("expire.ResourcePackCache", 7)) * 86400000L;
-    }
-
     /** Blob 指纹有效期（毫秒）；配置为 0 表示不判过期。 */
     public long getBlobExpireMs() {
         return Math.max(0, this.config.getInt("expire.BlobCache", 7)) * 86400000L;
@@ -221,8 +205,20 @@ public class AltDetector extends PluginBase implements Listener {
         return this.config.getBoolean("checks.IdFormat", true);
     }
 
-    public boolean resourcePackSpoofEnabled() {
-        return this.config.getBoolean("checks.ResourcePackSpoof", true);
+    /**
+     * devicespoof 检测开关（config.yml 的 checks.NetworkID.spoof）。
+     * NetworkID 未变而三个设备标识变了 → 判定客户端伪造。
+     */
+    public boolean deviceSpoofEnabled() {
+        return this.config.getBoolean("checks.NetworkID.spoof", true);
+    }
+
+    /**
+     * alt manager + devicespoof 检测开关（config.yml 的 checks.SkinId.spoof）。
+     * SkinId 未变而三个设备标识变了 → 判定换号并伪造设备。
+     */
+    public boolean altManagerSpoofEnabled() {
+        return this.config.getBoolean("checks.SkinId.spoof", true);
     }
 
     public boolean selfSignedEnabled() {
@@ -238,16 +234,7 @@ public class AltDetector extends PluginBase implements Listener {
      * 关闭后 /alias 的 NetworkID 行因无数据自然为空，历史数据保留不清除。
      */
     public boolean networkIdEnabled() {
-        return this.config.getBoolean("checks.NetworkID", true);
-    }
-
-    /**
-     * 关联判定方向：true（默认）= 单向（只展示"谁缓存/命中了目标的指纹"），
-     * false = 双向（额外展示"目标缓存/命中了谁的指纹"）。
-     * 注意：双向模式下伪造的 claim 会同时出现在两边，punish 连坐可被用于定向误封。
-     */
-    public boolean strictMode() {
-        return this.config.getBoolean("strictmode", true);
+        return this.config.getBoolean("checks.NetworkID.enabled", true);
     }
 
     /* ================================================================== */
@@ -276,7 +263,7 @@ public class AltDetector extends PluginBase implements Listener {
         Map<String, Map<String, List<String>>> ids = store.getIdentifiers();
         // networkid 与前三者同为"账号自身携带的标识符"（而非可被定向伪造的 claim），
         // 同值即关联；RakNet 玩家无此维度，数据稀疏属正常
-        for (String type : new String[]{"DeviceId", "SelfSignedId", "ClientRandomId", "NetworkID"}) {
+        for (String type : new String[]{"DeviceId", "SelfSignedId", "ClientRandomId", "NetworkID", "SkinId"}) {
             Set<String> matches = new LinkedHashSet<>();
             for (List<String> group : ids.getOrDefault(type, new LinkedHashMap<>()).values()) {
                 if (group.contains(targetUuid)) {
@@ -286,17 +273,10 @@ public class AltDetector extends PluginBase implements Listener {
             result.put(type, matches);
         }
 
-        // pack：单向 = 谁缓存了 target 的指纹（claimed_by 以 target 为键）；
-        // strictmode=false 时额外加上反方向（target 缓存了谁的指纹）
+        // pack：单向 = 谁缓存了 target 的指纹（claimed_by 以 target 为键）
         Set<String> packMatches = new LinkedHashSet<>();
         for (String c : store.getPackClaims().getOrDefault(targetUuid, new ArrayList<>()))
             if (!c.equals(targetUuid)) packMatches.add(c);
-        if (!strictMode()) {
-            for (Map.Entry<String, List<String>> e : store.getPackClaims().entrySet()) {
-                if (e.getValue().contains(targetUuid) && !e.getKey().equals(targetUuid))
-                    packMatches.add(e.getKey());
-            }
-        }
         result.put("pack", packMatches);
 
         // blob：单向关联（谁命中了它的指纹），与 pack 一致
@@ -395,19 +375,19 @@ public class AltDetector extends PluginBase implements Listener {
         // 档案 + 登录标识符一次落盘：原来要写 4 次盘，语义不变
         Map<String, String> identifiers = new LinkedHashMap<>();
         boolean badIdFormat = false;
+        boolean badClientRandomId = false;
         if (lcd != null) {
             if (DeviceId.collect(this, lcd, identifiers)) badIdFormat = true;
-            if (ClientRandomId.collect(this, lcd, identifiers)) badIdFormat = true;
+            if (ClientRandomId.collect(this, lcd, identifiers)) badClientRandomId = true;
             if (SelfSignedId.collect(this, lcd, identifiers)) badIdFormat = true;
+            SkinId.collect(this, lcd, identifiers);
         }
 
-        // 老键档案已并入 → 引用被重写，claim 内存副本要重载
-        String adopted = store.storeLogin(key, playerName, identifiers);
-        if (adopted != null && this.blobDetector != null) this.blobDetector.reloadClaims();
+        store.storeLogin(key, playerName, identifiers);
         if (badIdFormat) this.punish(key, PunishManager.SOURCE_ID_FORMAT);
+        if (badClientRandomId) this.punish(key, PunishManager.SOURCE_CLIENT_RANDOM_ID);
 
         // 进服即视为活跃：持有指纹的玩家刷新时效（内部按小时节流写盘）
-        store.touchPack(key);
         store.touchBlob(key);
     }
 }

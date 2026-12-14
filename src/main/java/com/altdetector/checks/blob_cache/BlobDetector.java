@@ -163,24 +163,6 @@ public class BlobDetector implements Listener {
         return ts > 0 && now - ts <= ttlMs;
     }
 
-    /** 从数据库重载 claim 内存副本：键改名后 store 里引用已重写，内存不重载会把它覆盖回去。 */
-    public void reloadClaims() {
-        Map<String, List<String>> claims = new LinkedHashMap<>();
-        for (Map.Entry<String, Map<String, Object>> pe : store.getPlayers().entrySet()) {
-            Object blobRaw = pe.getValue().get("blob");
-            if (!(blobRaw instanceof Map)) continue;
-            @SuppressWarnings("unchecked")
-            Map<String, Object> blob = (Map<String, Object>) blobRaw;
-            if (blob == null) continue;
-            Object cb = blob.get("claimed_by");
-            if (!(cb instanceof List)) continue;
-            List<String> list = new ArrayList<>();
-            for (Object o : (List<?>) cb) list.add(String.valueOf(o));
-            if (!list.isEmpty()) claims.put(pe.getKey(), list);
-        }
-        this.blobClaims = claims;
-    }
-
     /* ================================================================== */
     /*  事件                                                              */
     /* ================================================================== */
@@ -317,11 +299,13 @@ public class BlobDetector implements Listener {
         // 完整扫描：引用全部已知指纹（含其自身——自身 miss 会被下发打标，
         // 使该设备缓存住此账号的指纹，供之后同设备其他账号命中）
         List<Long> ids = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
         ids.add(ownId);
+        seen.add(ownId);
         for (String other : this.blobIds.keySet()) {
             if (other.equals(identityKey)) continue;
             Long id = this.parseBlobId(this.blobIds.get(other));
-            if (id != null && !ids.contains(id)) ids.add(id);
+            if (id != null && seen.add(id)) ids.add(id);
         }
         this.debug("scan " + player.getName() + " 探测指纹数=" + ids.size() + " ownId=" + Long.toHexString(ownId));
 
@@ -562,18 +546,11 @@ public class BlobDetector implements Listener {
 
     /**
      * /alias 输出用：与目标玩家在 Blob 维度关联的账号——<b>单向判定</b>（谁命中了它的指纹），
-     * 与资源包缓存一致。只展示"哪些账号的设备缓存过目标账号的指纹 blob"；
-     * 反方向（目标命中了谁的 blob）仅在 strictmode=false 时额外展示——0x87 的 hitIds
+     * 与资源包缓存一致。只展示"哪些账号的设备缓存过目标账号的指纹 blob"——0x87 的 hitIds
      * 由客户端说了算，双向展示会让冒充者得以把受害者挂到自己名下（punish 连坐定向误封）。
      */
     public Set<String> getBlobRelated(String targetUuid) {
         Set<String> related = new HashSet<>();
-        if (!plugin.strictMode()) {
-            for (Map.Entry<String, List<String>> e : this.blobClaims.entrySet()) {
-                if (e.getValue().contains(targetUuid) && !e.getKey().equals(targetUuid))
-                    related.add(e.getKey());
-            }
-        }
         for (String c : this.blobClaims.getOrDefault(targetUuid, new ArrayList<>())) {
             if (!c.equals(targetUuid)) related.add(c);
         }

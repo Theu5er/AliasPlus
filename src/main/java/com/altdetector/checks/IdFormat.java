@@ -5,7 +5,7 @@ import java.util.Locale;
 
 /**
  * 身份标识格式判定，规则照搬 gophertunnel：
- * {@code DeviceID.Format()}（DeviceId 格式）与 {@code ClientData.Validate()}（SelfSignedId / ClientRandomId）。
+ * {@code DeviceID.Format()}（DeviceId 格式）与 {@code ClientData.Validate()}（SelfSignedId）。
  *
  * <p>DeviceId 合法形态只有四种：32 位十六进制（分大小写）、标准 UUID、Base64（解码后 32 字节）。
  * 判定顺序必须先 hex 后 UUID —— 32 位十六进制补上连字符也能被 UUID 解析器接受。
@@ -73,14 +73,6 @@ public final class IdFormat {
     public static boolean isValidSelfSignedId(String id) {
         if (id == null || id.isEmpty()) return true;
         return (id.length() == 36 && isUuid(id)) || (id.length() == 32 && isHex(id));
-    }
-
-    /**
-     * 照搬 gophertunnel {@code dial.go}：{@code if d.ClientRandomID == 0} 视为未设置。
-     * 该字段是客户端生成的随机 int64，取 0 说明没有提供真实值。
-     */
-    public static boolean isValidClientRandomId(long id) {
-        return id != 0;
     }
 
     private static boolean isHex(String s) {

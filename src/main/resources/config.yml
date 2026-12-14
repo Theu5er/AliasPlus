@@ -1,4 +1,4 @@
-# 玩家数据库文件名，位于插件目录下；扩展名由 H2 自行添加
+# Player database file name under the plugin folder; H2 appends the extension
 storage:
   file: "aliasdb"
 
@@ -7,30 +7,25 @@ checks:
   IdFormat: true
   SelfSignedId: true
   ClientRandomId: true
-  NetworkID: true       # Only for clients that support NetherNet and when NetherNet is enabled
-  # Note: enabling this creates multiple folders under packcache/resource in the game directory.
-  ResourcePackCache: true
-  # Only effective when ResourcePackCache is true
-  ResourcePackSpoof: true
+  NetworkID:
+    enabled: true
+    spoof: true
+  SkinId:
+    enabled: true
+    spoof: true
+  # ResourcePackCache makes the client create a few useless folders under
+  # packcache/resource in the game directory
+  ResourcePackCache:
+    enabled: true
+    bits: 16      # number of packs = number of bits; each bit random 0/1, 2^16=65536 signatures
   BlobCache: true
 
-# Resource pack name shown in the client's pack list. The icon is read from icon.png in the plugin folder (optional).
+# Name shown in the client's resource pack list; the icon is read from icon.png in the plugin folder (optional)
 pack-name: "Test"
 
-# Fingerprint lifetime in days. 0 = never expire, keeping every fingerprint in rotation.
+# Fingerprint lifetime in days. 0 = never expire, all fingerprints stay in detection
 expire:
-  ResourcePackCache: 7
   BlobCache: 7
-
-strictmode: true
-# Strict mode
-#   true  = one-way: only show who cached/hit the target's fingerprints
-#   false = two-way: also show whose fingerprints the target cached/hit
-#
-# ResourcePackCache and BlobCache rely on client responses, so hits can be spoofed.
-# In practice this is harmless: association is one-way unless strictmode is off,
-# and a spoofed hit only ends up banning the spoofer, or a player already banned.
-
 
 # Debug logging. Only enable when troubleshooting.
 debug:

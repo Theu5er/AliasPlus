@@ -34,22 +34,36 @@ final class SqlSchema {
                     + " alias_name VARCHAR(64) NOT NULL,"
                     + " PRIMARY KEY (uuid, alias_name))",
 
-            // 登录标识符（DeviceId / SelfSignedId / ClientRandomId / NetworkID）
+            // 登录标识符。三列主键：同一玩家在一个维度上的历史取值全部保留
             "CREATE TABLE IF NOT EXISTS identifiers ("
                     + " uuid VARCHAR(64) NOT NULL,"
                     + " kind VARCHAR(32) NOT NULL,"
                     + " id_value VARCHAR(128) NOT NULL,"
                     + " ts BIGINT NOT NULL DEFAULT 0,"
-                    + " PRIMARY KEY (uuid, kind))",
+                    + " PRIMARY KEY (uuid, kind, id_value))",
             "CREATE INDEX IF NOT EXISTS idx_identifier_value ON identifiers (kind, id_value)",
 
-            // 资源包指纹
-            "CREATE TABLE IF NOT EXISTS packs ("
+            // 上一次登录时各维度的取值，用于跨登录比对设备标识是否被改
+            "CREATE TABLE IF NOT EXISTS login_snapshot ("
+                    + " uuid VARCHAR(64) NOT NULL,"
+                    + " kind VARCHAR(32) NOT NULL,"
+                    + " id_value VARCHAR(128) NOT NULL,"
+                    + " ts BIGINT NOT NULL DEFAULT 0,"
+                    + " PRIMARY KEY (uuid, kind))",
+
+            // 资源包位签名：uuid -> 签名(01串)，附设备哈希用于门禁；签名反查归属账号
+            "CREATE TABLE IF NOT EXISTS pack_sig ("
                     + " uuid VARCHAR(64) PRIMARY KEY,"
-                    + " pack_uuid VARCHAR(64) NOT NULL,"
-                    + " confirmed TINYINT NOT NULL DEFAULT 0,"
+                    + " signature VARCHAR(32) NOT NULL,"
+                    + " device_id VARCHAR(128) NOT NULL,"
                     + " ts BIGINT NOT NULL DEFAULT 0)",
-            "CREATE INDEX IF NOT EXISTS idx_pack_uuid ON packs (pack_uuid)",
+            "CREATE INDEX IF NOT EXISTS idx_pack_sig ON pack_sig (signature)",
+            "CREATE INDEX IF NOT EXISTS idx_pack_sig_dev ON pack_sig (device_id)",
+
+            // 资源包维度已完成首次检测的账号（每个账号只检测一次，之后不再下发指纹包）
+            "CREATE TABLE IF NOT EXISTS pack_done ("
+                    + " uuid VARCHAR(64) PRIMARY KEY,"
+                    + " ts BIGINT NOT NULL DEFAULT 0)",
 
             // 资源包命中关系
             "CREATE TABLE IF NOT EXISTS pack_claims ("
