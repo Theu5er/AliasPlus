@@ -13,6 +13,7 @@ import cn.nukkit.resourcepacks.ResourcePack;
 import cn.nukkit.resourcepacks.ResourcePackManager;
 import cn.nukkit.utils.LoginChainData;
 import com.altdetector.AltDetector;
+import com.altdetector.punish.PunishManager;
 import com.altdetector.store.PlayerStore;
 import com.altdetector.util.Hashes;
 import com.altdetector.util.Uuids;
@@ -54,6 +55,10 @@ public final class PackDetector implements Listener {
     private final Map<UUID, String> deviceOf = new ConcurrentHashMap<>();
     /** 清单里实际下发的 uuid 顺序（按 bit），读签名用。 */
     private final Map<UUID, UUID[]> sentUuids = new ConcurrentHashMap<>();
+    /** 本次进服是否已在 SEND_PACKS 阶段判定过（避免 COMPLETED 重复判定）。 */
+    private final Set<UUID> judged = ConcurrentHashMap.newKeySet();
+    /** 本次进服清单里附带的谎报探测包 uuid（随机生成，客户端不可能拥有）。 */
+    private final Map<UUID, UUID> canaryOf = new ConcurrentHashMap<>();
 
     public PackDetector(AltDetector plugin, PlayerStore store, int bits, byte[] iconData) {
         this.plugin = plugin;
@@ -121,12 +126,12 @@ public final class PackDetector implements Listener {
         String sigByAccount = store.getPackSignature(playerKey);
 
         // 每个账号只在第一次进服做一次资源包检测；之后不再探测。
-        // 已知签名的账号仍把签名里 bit=1 的检测包放进清单做补全：客户端缓存里有就跳过（零下载），
-        // 缓存缺了（清缓存/换设备）才会重下补齐，恢复设备指纹。
+        // 补全只允许在"同一个 deviceid"上做：该 deviceid 已绑定签名才把 bit=1 的 S 包放回清单，
+        // 缓存有就跳过（零下载）、缺了才重下补齐；换设备/取不到 deviceid 时不补全，避免把旧签名
+        // 写进未绑定的新设备缓存。
         if (store.isPackDone(playerKey)) {
-            String known = sigByDevice != null ? sigByDevice : sigByAccount;
-            keepServerPacks((ResourcePacksInfoPacket) event.getPacket(), known);
-            if (known != null) shim.manage(player);
+            keepServerPacks((ResourcePacksInfoPacket) event.getPacket(), sigByDevice);
+            if (sigByDevice != null) shim.manage(player);
             return;
         }
 
@@ -143,7 +148,7 @@ public final class PackDetector implements Listener {
             sig = randomSignature();
         }
 
-        UUID[] order = buildManifest((ResourcePacksInfoPacket) event.getPacket(), sig);
+        UUID[] order = buildManifest((ResourcePacksInfoPacket) event.getPacket(), sig, player.getUniqueId());
         if (order == null) return; // 清单改写失败，放弃本次，别让下游对不上号
 
         expectSig.put(player.getUniqueId(), sig);
@@ -182,8 +187,8 @@ public final class PackDetector implements Listener {
         }
     }
 
-    /** 按签名构造清单：bit=1 放检测包 S，bit=0 放占位包 F。返回按 bit 的 uuid 顺序。 */
-    private UUID[] buildManifest(ResourcePacksInfoPacket pk, String sig) {
+    /** 按签名构造清单：bit=1 放检测包 S，bit=0 放占位包 F，另加一个随机谎报探测包。返回按 bit 的 uuid 顺序。 */
+    private UUID[] buildManifest(ResourcePacksInfoPacket pk, String sig, UUID pid) {
         try {
             Field f1 = ResourcePacksInfoPacket.class.getDeclaredField("resourcePackEntries");
             f1.setAccessible(true);
@@ -208,11 +213,52 @@ public final class PackDetector implements Listener {
                 order[i] = id;
                 packs.add(shim.pack(id));
             }
+            // 谎报探测包：本次进服随机 uuid 的残缺包，客户端不可能拥有；
+            // 客户端若仍回报 HAVE_ALL_PACKS 即为谎报（ResourcePackSpoof）
+            UUID canaryId = UUID.randomUUID();
+            FingerprintPack canary = FingerprintPack.spoofCanary(canaryId, plugin.getPackName());
+            registerCanary(canary);
+            packs.add(canary);
+            canaryOf.put(pid, canaryId);
             f1.set(pk, packs.toArray(new ResourcePack[0]));
             return order;
         } catch (Exception e) {
             plugin.getLogger().warning("[Pack] buildManifest failed, skip this login: " + e.getMessage());
             return null;
+        }
+    }
+
+    /** 把谎报探测包注册进 ResourcePackManager（只进查找表，不进 resourcePacks 集合，避免出现在别人的清单里）。 */
+    private void registerCanary(FingerprintPack pack) {
+        ResourcePackManager manager = plugin.getServer().getResourcePackManager();
+        if (manager == null) return;
+        try {
+            putMap(manager, "allPacksById", pack.getPackId(), pack);
+            putMap(manager, "resourcePacksById", pack.getPackId(), pack);
+        } catch (Exception e) {
+            plugin.getLogger().warning("[Register] error: " + e.getMessage());
+        }
+    }
+
+    private void unregisterCanary(UUID id) {
+        ResourcePackManager manager = plugin.getServer().getResourcePackManager();
+        if (manager == null) return;
+        try {
+            removeFromMap(manager, "allPacksById", id);
+            removeFromMap(manager, "resourcePacksById", id);
+        } catch (Exception e) {
+            plugin.getLogger().warning("[Register] remove error: " + e.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void removeFromMap(ResourcePackManager manager, String field, UUID key) throws Exception {
+        try {
+            Field f = ResourcePackManager.class.getDeclaredField(field);
+            f.setAccessible(true);
+            ((Map<UUID, ResourcePack>) f.get(manager)).remove(key);
+        } catch (NoSuchFieldException e) {
+            plugin.getLogger().warning("[Register] missing field " + field + ": " + e.getMessage());
         }
     }
 
@@ -249,27 +295,41 @@ public final class PackDetector implements Listener {
                     hit(player, owner);
                 }
             }
-            store.markPackDone(me); // 判定在此完成，立即打标；不等 COMPLETED（它可能因 cleanup 收不到）
+            // 判定完成，但先不清理、不打"已检测"标：等 COMPLETED（下载真完成）再打标。
+            // 中途退出则下次进服重新检测。
+            judged.add(pid);
+            return;
+        }
+
+        if (status == ResourcePackClientResponsePacket.STATUS_HAVE_ALL_PACKS
+                && canaryOf.containsKey(pid) && plugin.resourcePackSpoofEnabled()) {
+            // 清单里带了一个本次随机 uuid 的残缺探测包，客户端不可能拥有；
+            // 回报"全有"只能是谎报（ResourcePackSpoof），先惩罚再断开
+            plugin.punish(Uuids.normalize(player.getUniqueId().toString()),
+                    PunishManager.SOURCE_RESOURCE_PACK_SPOOF);
+            player.close();
             cleanup(pid);
             return;
         }
 
         if (status == ResourcePackClientResponsePacket.STATUS_HAVE_ALL_PACKS
                 || status == ResourcePackClientResponsePacket.STATUS_COMPLETED) {
-            // 客户端声称全有/已完成：差集即期望签名本身
             String me = Uuids.normalize(player.getUniqueId().toString());
-            if (plant) {
-                // 种包路径也可能走这里（如 deviceid 缺失且客户端已有同池缓存）：签名是服务端
-                // 随机生成且已避让的，无论客户端回报什么都登记，否则签名丢失且账号被误打免检标
-                String dev = deviceOf.get(pid);
-                store.registerPackSignature(me, expected, dev == null ? "" : dev);
-            } else {
-                String owner = store.getPackSignatureOwner(expected);
-                if (owner != null && !owner.equals(me)) {
-                    hit(player, owner);
+            if (!judged.contains(pid)) {
+                // 客户端没发 SEND_PACKS 直接回报全有/完成：按期望签名判定一次
+                if (plant) {
+                    // 种包路径也可能走这里（如 deviceid 缺失且客户端已有同池缓存）：签名是服务端
+                    // 随机生成且已避让的，无论客户端回报什么都登记
+                    String dev = deviceOf.get(pid);
+                    store.registerPackSignature(me, expected, dev == null ? "" : dev);
+                } else {
+                    String owner = store.getPackSignatureOwner(expected);
+                    if (owner != null && !owner.equals(me)) {
+                        hit(player, owner);
+                    }
                 }
             }
-            store.markPackDone(me); // 首次检测完成，之后不再下发指纹包
+            store.markPackDone(me); // 首次检测完成（下载已结束或无下载），之后不再下发指纹包
             cleanup(pid);
         }
     }
@@ -308,6 +368,9 @@ public final class PackDetector implements Listener {
         planting.remove(pid);
         deviceOf.remove(pid);
         sentUuids.remove(pid);
+        judged.remove(pid);
+        UUID canary = canaryOf.remove(pid);
+        if (canary != null) unregisterCanary(canary);
     }
 
     @EventHandler

@@ -27,7 +27,7 @@ public class PlayerStore {
     /** 参与封禁统计的检测维度，顺序与 config.yml 的 checks 段一致。 */
     private static final String[] BAN_DIMENSIONS =
             {"DeviceId", "IdFormat", "SelfSignedId", "ClientRandomId", "NetworkID",
-                    "SkinId", "ResourcePackCache", "BlobCache",
+                    "SkinId", "ResourcePackCache", "ResourcePackSpoof", "BlobCache",
                     "DeviceSpoof", "AltManagerSpoof"};
     /** 存放在 identifiers 里、可在小号身上统计覆盖的身份维度。 */
     private static final String[] ALT_IDENTIFIER_DIMENSIONS =
@@ -37,7 +37,7 @@ public class PlayerStore {
             Set.of("DeviceId", "SelfSignedId", "ClientRandomId");
     /** 会主动封人的检测项（按登录数据判格式/伪造，不看历史关联）。 */
     private static final String[] ALT_BAN_SOURCES =
-            {"IdFormat", "BlobCache", "DeviceSpoof", "AltManagerSpoof"};
+            {"IdFormat", "ResourcePackSpoof", "BlobCache", "DeviceSpoof", "AltManagerSpoof"};
 
     /** 开发者手动调用封禁的来源标识。 */
     private static final String SOURCE_MANUAL = "Manual";

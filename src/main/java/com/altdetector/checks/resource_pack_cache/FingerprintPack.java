@@ -25,10 +25,19 @@ public final class FingerprintPack implements ResourcePack {
     private final byte[] sha256;
 
     public FingerprintPack(int bit, String packName, boolean filler, byte[] iconData) {
+        this(UUID.nameUUIDFromBytes(((filler ? "AliasPackFiller:" : "AliasPackSig:") + bit)
+                        .getBytes(StandardCharsets.UTF_8)),
+                packName, filler, iconData);
+    }
+
+    /** 每次进服随机生成的谎报探测包：uuid 客户端不可能见过，内容是残缺无用包（不进缓存）。 */
+    public static FingerprintPack spoofCanary(UUID packId, String packName) {
+        return new FingerprintPack(packId, packName, true, null);
+    }
+
+    private FingerprintPack(UUID packId, String packName, boolean filler, byte[] iconData) {
         this.packName = (packName == null || packName.isEmpty()) ? "Test" : packName;
-        String prefix = filler ? "AliasPackFiller:" : "AliasPackSig:";
-        // nameUUIDFromBytes 确定性：同一 bit 永远得到同一 uuid，跨重启稳定
-        this.packId = UUID.nameUUIDFromBytes((prefix + bit).getBytes(StandardCharsets.UTF_8));
+        this.packId = packId;
         this.data = filler ? fillerData() : legalManifest(this.packId, this.packName, iconData);
         this.sha256 = sha256(data);
     }

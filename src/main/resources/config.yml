@@ -17,7 +17,8 @@ checks:
   # packcache/resource in the game directory
   ResourcePackCache:
     enabled: true
-    bits: 16      # number of packs = number of bits; each bit random 0/1, 2^16=65536 signatures
+    spoof: true
+    packs: 16      # supports up to ~2^16=65536 players
   BlobCache: true
 
 # Name shown in the client's resource pack list; the icon is read from icon.png in the plugin folder (optional)

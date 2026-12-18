@@ -104,7 +104,7 @@ public class AltDetector extends PluginBase implements Listener {
         this.networkIdDetector = new NetworkIdDetector(this, store);
 
         // 资源包指纹维度：固定包池位签名实现，签名与命中都存主库 aliasdb。
-        int bits = Math.max(4, Math.min(30, this.config.getInt("checks.ResourcePackCache.bits", 16)));
+        int bits = Math.max(4, Math.min(30, this.config.getInt("checks.ResourcePackCache.packs", 16)));
         this.packDetector = new PackDetector(this, store, bits, this.packIcon);
 
         this.getServer().getPluginManager()
@@ -172,6 +172,11 @@ public class AltDetector extends PluginBase implements Listener {
 
     public boolean packEnabled() {
         return this.packAllowedByServer && this.config.getBoolean("checks.ResourcePackCache.enabled", true);
+    }
+
+    /** 资源包谎报检测：清单中带随机探测包（客户端不可能拥有），却回报全有即为谎报。 */
+    public boolean resourcePackSpoofEnabled() {
+        return this.config.getBoolean("checks.ResourcePackCache.spoof", true);
     }
 
     public boolean blobEnabled() {

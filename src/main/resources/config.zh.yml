@@ -17,7 +17,8 @@ checks:
   # packcache/resource 下产生几个无用文件夹
   ResourcePackCache:
     enabled: true
-    bits: 16      # 包数=位数；每位随机 0/1，共 2^16=65536 种签名
+    spoof: true
+    packs: 16 #最多支持约2^16=65536个玩家
   BlobCache: true
 
 # 客户端资源包列表中显示的名称；图标读取插件目录下的 icon.png（可选）
