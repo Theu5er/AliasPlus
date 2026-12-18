@@ -6,19 +6,15 @@ Alternate account detection plugin for Minecraft Bedrock Edition, built on the N
 
 **Advantages:**
 
-🔍
 **Distinctive detection**
-We cover more detection vectors than comparable plugins — common spoofers are no longer an unsolvable case.
+Comprehensive client-side fingerprinting that covers most clients and spoofers on the market.
 
-🎯
 **High accuracy**
 Detection does not rely on non-unique evidence such as IP addresses, so results can be used for banning directly.
 
-🤫
 **Silent detection**
-Detection is almost entirely silent — alternate account users never find out why they were banned.
+Detection is completely silent — alternate account users never find out why they were banned.
 
-🔗
 **Developer API**
 We provide lookup and punishment APIs, so all alternate accounts can be banned in one call.
 
@@ -30,23 +26,24 @@ Alias+ currently detects:
 - `ClientRandomId`
 - `SelfSignedId`
 - `NetworkID`
+- `SkinId`
 - `Resource Pack Cache`
 - `Blob Cache`
 
-Every vector can be toggled individually under `checks` in `config.yml`. Two additional validation switches live there as well:
-
-- `IdFormat` — reject identifiers with a malformed format
-- `ResourcePackSpoof` — only effective while `ResourcePackCache` is enabled
+- `IdFormat` — malformed identifier detection
+- `SkinId.spoof` — Alt Manager detection
+- `NetworkId.spoof` — Device Spoof detection
+- `ResourcePackCache.spoof` — ResourcePackSpoof detection
 
 ### Fingerprint expiry
 
-`expire.ResourcePackCache` and `expire.BlobCache` control how long a fingerprint stays in the detection list (in days, default 7).
+`expire.BlobCache` controls how long a fingerprint stays in the detection list (in days, default 7).
 Fingerprints past their expiry are skipped when the detection list is built. Set to `0` to disable expiry.
 Each join refreshes the timestamps of the fingerprints the player already holds.
 
 **Usage:**
 
-Enable `force-resources` in `server.properties`, otherwise the resource pack vector is disabled automatically at startup with a warning.
+Enable `force-resources` in `server.properties`
 Enable `nethernet` in `nukkit-mot.yml`.
 
 ```
@@ -59,6 +56,8 @@ Enable `nethernet` in `nukkit-mot.yml`.
 
 **Notes:**
 
+Make sure to warn players never to disclose the `DID` under Settings - Account, or the `ClientId.txt` file in the game directory — doing so risks false positives. If either has leaked, reinstall the game.
+
 This project was built with AI assistance and is currently a beta release — bugs are possible.
 
 ## Developer API
@@ -66,8 +65,6 @@ This project was built with AI assistance and is currently a beta release — bu
 ### Integration
 
 Add `depend: [Alias]` to your plugin's `plugin.yml`, then grab the instance.
-
-Note that the plugin id is `Alias`, not `Alias+`: Nukkit strips the plus sign when registering the plugin, so writing `Alias+` results in `Unknown dependency`. Also use `depend` rather than `softdepend` — the latter does not share classes, and the cast below throws `ClassCastException`.
 
 ```java
 AltDetector alias = (AltDetector) getServer().getPluginManager().getPlugin("Alias");

@@ -6,21 +6,17 @@
 
 **优势：**
 
-🔍
 **独特检测**
-我们拥有比同类插件更多的检测方式，一般的 Spoofer 不再无解。
+我们拥有全面的客户端指纹检测，可检测市面上大部分客户端与Spoofer
 
-🎯
 **高准确度**
-检测不依赖 IP 等非唯一证据，结果可直接用于封禁。
+检测不依赖 IP 等非唯一证据，结果可直接用于封禁
 
-🤫
 **静默检测**
-检测几乎完全静默，开小号的人根本不知道自己为什么被封。
+检测完全静默，开小号的人根本不知道自己为什么被封
 
-🔗
 **开发接口**
-我们提供查询与惩罚接口，可一键封禁所有小号。
+我们提供查询与惩罚接口，可一键封禁所有小号
 
 ## 检测维度
 
@@ -30,23 +26,24 @@ Alias+ 目前检测：
 - `ClientRandomId`
 - `SelfSignedId`
 - `NetworkID`
+- `SkinId`
 - `Resource Pack Cache`
 - `Blob Cache`
 
-每个维度都可以在 `config.yml` 的 `checks` 下单独开关。另外还有两项校验开关：
-
-- `IdFormat` —— 拒绝格式非法的标识符
-- `ResourcePackSpoof` —— 仅在 `ResourcePackCache` 开启时生效
+- `IdFormat` — 非法标识符检测
+- `SkinId.spoof` — Alt Manager 检测
+- `NetworkId.spoof` — Device Spoof 检测
+- `ResourcePackCache.spoof` — ResourcePackSpoof 检测
 
 ### 指纹时效
 
-`expire.ResourcePackCache` 与 `expire.BlobCache` 控制一条指纹在检测列表里保留多久（单位：天，默认 7）。
+`expire.BlobCache` 控制一条指纹在检测列表里保留多久（单位：天，默认 7）。
 超过有效期的指纹在构建检测列表时会被跳过。设为 `0` 表示不判过期。
 每次进服都会刷新该玩家已持有指纹的时间戳。
 
 **使用：**
 
-在 `server.properties` 文件中启用 `force-resources`，否则资源包维度会在启动时自动禁用并输出一条警告。
+在 `server.properties` 文件中启用 `force-resources`
 在 `nukkit-mot.yml` 文件中启用 `nethernet`。
 
 ```
@@ -59,6 +56,8 @@ Alias+ 目前检测：
 
 **注意事项：**
 
+请务必警示玩家切勿泄露游戏 设置 - 账户 下的`DID`和游戏目录下的`ClientId.txt`文件，否则将有误判风险，若已经发生，应重新安装游戏
+
 本项目由AI辅助完成，目前为测试版，可能存在bug。
 
 ## 开发者 API
@@ -66,8 +65,6 @@ Alias+ 目前检测：
 ### 接入
 
 在你的插件 `plugin.yml` 中加入 `depend: [Alias]`，然后获取实例。
-
-注意插件 id 是 `Alias` 而不是 `Alias+`：Nukkit 注册插件时会把加号去掉，写成 `Alias+` 会报 `Unknown dependency`。另外要用 `depend` 而不是 `softdepend`——后者不共享类，下面的强转会抛 `ClassCastException`。
 
 ```java
 AltDetector alias = (AltDetector) getServer().getPluginManager().getPlugin("Alias");
