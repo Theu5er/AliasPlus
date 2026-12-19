@@ -13,6 +13,7 @@ checks:
   SkinId:
     enabled: true
     spoof: true
+    punish: false
   # ResourcePackCache makes the client create a few useless folders under
   # packcache/resource in the game directory
   ResourcePackCache:

@@ -53,6 +53,7 @@ public class AltDetector extends PluginBase implements Listener {
     private Config config;
     private PlayerStore store;
     private NetworkIdDetector networkIdDetector;
+    private SpoofDetector spoofDetector;
     private PackDetector packDetector;
     private BlobDetector blobDetector;
     private PunishManager punishManager;
@@ -103,12 +104,13 @@ public class AltDetector extends PluginBase implements Listener {
 
         this.networkIdDetector = new NetworkIdDetector(this, store);
 
+        // spoof 检测统一实例：设备/alt-manager 比对与资源包谎报判定共用，供 PackDetector 调用
+        this.spoofDetector = new SpoofDetector(this, store);
+        this.getServer().getPluginManager().registerEvents(this.spoofDetector, this);
+
         // 资源包指纹维度：固定包池位签名实现，签名与命中都存主库 aliasdb。
         int bits = Math.max(4, Math.min(30, this.config.getInt("checks.ResourcePackCache.packs", 16)));
-        this.packDetector = new PackDetector(this, store, bits, this.packIcon);
-
-        this.getServer().getPluginManager()
-                .registerEvents(new SpoofDetector(this, store), this);
+        this.packDetector = new PackDetector(this, store, this.spoofDetector, bits, this.packIcon);
 
         this.punishManager = new PunishManager(this, store);
         this.punishManager.start();
@@ -185,6 +187,10 @@ public class AltDetector extends PluginBase implements Listener {
 
     public boolean skinIdEnabled() {
         return this.config.getBoolean("checks.SkinId.enabled", true);
+    }
+
+    public boolean skinIdPunishEnabled() {
+        return this.config.getBoolean("checks.SkinId.punish", false);
     }
 
     /** BlobCache 排查日志开关，debug.blobcache=true 时输出带 [blob-debug] 前缀的详细链路。 */
@@ -385,12 +391,19 @@ public class AltDetector extends PluginBase implements Listener {
             if (DeviceId.collect(this, lcd, identifiers)) badIdFormat = true;
             if (ClientRandomId.collect(this, lcd, identifiers)) badClientRandomId = true;
             if (SelfSignedId.collect(this, lcd, identifiers)) badIdFormat = true;
-            SkinId.collect(this, lcd, identifiers);
+            SkinId.collect(this, lcd, identifiers, player.protocol);
         }
 
         store.storeLogin(key, playerName, identifiers);
         if (badIdFormat) this.punish(key, PunishManager.SOURCE_ID_FORMAT);
         if (badClientRandomId) this.punish(key, PunishManager.SOURCE_CLIENT_RANDOM_ID);
+
+        if (skinIdPunishEnabled() && identifiers.containsKey("SkinId")) {
+            Set<String> skinAlts = getRelatedByDimension(key).get("SkinId");
+            if (skinAlts != null && !skinAlts.isEmpty()) {
+                this.punish(key, PunishManager.SOURCE_SKIN_ID);
+            }
+        }
 
         // 进服即视为活跃：持有指纹的玩家刷新时效（内部按小时节流写盘）
         store.touchBlob(key);

@@ -92,8 +92,8 @@ public class BlobDetector implements Listener {
     private final Set<UUID> cacheStatusSent = ConcurrentHashMap.newKeySet();
     private final Set<UUID> fullScanPending = ConcurrentHashMap.newKeySet();
     private final Map<UUID, TaskHandler> scanTimeouts = new ConcurrentHashMap<>();
-    /** 扫描中命中已惩罚账号指纹的账号：扫描结束（finishScan）后统一惩罚。 */
-    private final Set<String> autoPunishPending = ConcurrentHashMap.newKeySet();
+    /** 扫描中命中已惩罚账号指纹的账号：按扫描玩家 uuid 隔离，各自扫描结束（finishScan）后只结算自己的待封。 */
+    private final Map<UUID, Set<String>> autoPunishPending = new ConcurrentHashMap<>();
 
     public BlobDetector(AltDetector plugin, PlayerStore store) {
         this.plugin = plugin;
@@ -344,12 +344,16 @@ public class BlobDetector implements Listener {
         if (!this.fullScanPending.remove(uuid)) return;
         TaskHandler timeout = this.scanTimeouts.remove(uuid);
         if (timeout != null) timeout.cancel();
-        this.debug("finishScan uuid=" + uuid + " 待惩罚账号=" + this.autoPunishPending.size());
+        // 只结算本玩家自己的待惩罚，不动其他玩家挂起中的条目：
+        // 别人的 finishScan 提前 clear 全局集合会让本玩家后发现的 claim 来不及落盘，
+        // punish 收集关联账号时漏掉本轮命中。按 uuid 隔离后各扫各的、互不干扰。
+        Set<String> mine = this.autoPunishPending.remove(uuid);
+        if (mine == null || mine.isEmpty()) return;
+        this.debug("finishScan uuid=" + uuid + " 结算本玩家待惩罚账号=" + mine.size());
 
-        // 检测结束：统一处理扫描期间登记的自动惩罚（此时全部 claim 已落盘，
-        // punish 收集关联账号时不会漏掉本轮扫描的后发现的命中）
-        for (String claimer : this.autoPunishPending) plugin.punish(claimer, PunishManager.SOURCE_BLOB_CACHE);
-        this.autoPunishPending.clear();
+        // 检测结束：此时本玩家本轮 claim 已全部落盘，
+        // punish 收集关联账号时不会漏掉本轮扫描发现的命中
+        for (String claimer : mine) plugin.punish(claimer, PunishManager.SOURCE_BLOB_CACHE);
     }
 
     /* ================================================================== */
@@ -540,7 +544,9 @@ public class BlobDetector implements Listener {
         // 已封禁的 claimer 反复进服会重复排队，日志里刷一堆重复惩罚
         if (plugin.isPunished(ownerKey) && !plugin.isPunished(claimerKey)) {
             this.debug("owner " + ownerKey + " 已封禁，登记待惩罚 " + claimerKey);
-            this.autoPunishPending.add(claimerKey);
+            // 按当前扫描玩家的 uuid 归档，finishScan 只结算自己这一份
+            this.autoPunishPending.computeIfAbsent(claimerPlayer.getUniqueId(), k -> ConcurrentHashMap.newKeySet())
+                    .add(claimerKey);
         }
     }
 

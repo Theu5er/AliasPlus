@@ -1,5 +1,6 @@
 package com.altdetector.checks;
 
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.LoginChainData;
 import com.altdetector.AltDetector;
 import com.altdetector.util.Hashes;
@@ -18,11 +19,19 @@ public final class SkinId {
     private static final String PERSONA_KEY = "PersonaSkin";
     private static final String TRUSTED_KEY = "IsTrustedSkin";
 
+    /**
+     * 首个支持 Persona（角色创建器）的版本 1.13.0，协议号 388。
+     * 低版本的默认皮肤走经典皮肤系统，SkinId 语义不同；无实测基线，一律不采集。
+     */
+    private static final int MIN_PROTOCOL_PERSONA = ProtocolInfo.v1_13_0;
+
     private SkinId() {
     }
 
-    public static boolean collect(AltDetector plugin, LoginChainData data, Map<String, String> identifiers) {
+    public static boolean collect(AltDetector plugin, LoginChainData data, Map<String, String> identifiers, int protocol) {
         if (!plugin.skinIdEnabled()) return false;
+        // 低于 1.13.0 的默认皮肤走经典系统，SkinId 语义不同且无实测基线，跳过采集
+        if (protocol < MIN_PROTOCOL_PERSONA) return false;
 
         JsonObject rawData = data.getRawData();
         try {

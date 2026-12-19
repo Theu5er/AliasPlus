@@ -13,6 +13,7 @@ checks:
   SkinId:
     enabled: true
     spoof: true
+    punish: false
   # ResourcePackCache会导致客户端会在游戏目录的
   # packcache/resource 下产生几个无用文件夹
   ResourcePackCache:

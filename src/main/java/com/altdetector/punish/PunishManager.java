@@ -30,6 +30,7 @@ public class PunishManager {
     /** 封禁来源：自动检测项 + 开发者手动调用。 */
     public static final String SOURCE_ID_FORMAT = "IdFormat";
     public static final String SOURCE_CLIENT_RANDOM_ID = "ClientRandomId";
+    public static final String SOURCE_SKIN_ID = "SkinId";
     public static final String SOURCE_RESOURCE_PACK_SPOOF = "ResourcePackSpoof";
     public static final String SOURCE_BLOB_CACHE = "BlobCache";
     public static final String SOURCE_DEVICE_SPOOF = "DeviceSpoof";

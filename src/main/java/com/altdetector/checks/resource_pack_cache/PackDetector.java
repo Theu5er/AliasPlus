@@ -13,7 +13,7 @@ import cn.nukkit.resourcepacks.ResourcePack;
 import cn.nukkit.resourcepacks.ResourcePackManager;
 import cn.nukkit.utils.LoginChainData;
 import com.altdetector.AltDetector;
-import com.altdetector.punish.PunishManager;
+import com.altdetector.checks.SpoofDetector;
 import com.altdetector.store.PlayerStore;
 import com.altdetector.util.Hashes;
 import com.altdetector.util.Uuids;
@@ -46,6 +46,8 @@ public final class PackDetector implements Listener {
     private final AltDetector plugin;
     /** 主库：签名表 pack_sig 与命中关系 pack_claims 都在其中。 */
     private final PlayerStore store;
+    /** spoof 统一判定入口：谎报（ResourcePackSpoof）的判定与惩罚归口此处。 */
+    private final SpoofDetector spoofDetector;
     private final PackDownloadShim shim;
     private final int bits;
 
@@ -60,9 +62,10 @@ public final class PackDetector implements Listener {
     /** 本次进服清单里附带的谎报探测包 uuid（随机生成，客户端不可能拥有）。 */
     private final Map<UUID, UUID> canaryOf = new ConcurrentHashMap<>();
 
-    public PackDetector(AltDetector plugin, PlayerStore store, int bits, byte[] iconData) {
+    public PackDetector(AltDetector plugin, PlayerStore store, SpoofDetector spoofDetector, int bits, byte[] iconData) {
         this.plugin = plugin;
         this.store = store;
+        this.spoofDetector = spoofDetector;
         this.shim = new PackDownloadShim(bits, plugin.getPackName(), iconData);
         this.bits = bits;
         registerPacks();
@@ -302,18 +305,13 @@ public final class PackDetector implements Listener {
         }
 
         if (status == ResourcePackClientResponsePacket.STATUS_HAVE_ALL_PACKS
-                && canaryOf.containsKey(pid) && plugin.resourcePackSpoofEnabled()) {
-            // 清单里带了一个本次随机 uuid 的残缺探测包，客户端不可能拥有；
-            // 回报"全有"只能是谎报（ResourcePackSpoof），先惩罚再断开
-            plugin.punish(Uuids.normalize(player.getUniqueId().toString()),
-                    PunishManager.SOURCE_RESOURCE_PACK_SPOOF);
-            player.close();
-            cleanup(pid);
-            return;
-        }
-
-        if (status == ResourcePackClientResponsePacket.STATUS_HAVE_ALL_PACKS
                 || status == ResourcePackClientResponsePacket.STATUS_COMPLETED) {
+            // 谎报判定交给 SpoofDetector：清单带了随机 canary、客户端却没走过 SEND_PACKS
+            // （没请求下载）就回报全有/完成，即为谎报。正常客户端一定会先发 SEND_PACKS。
+            if (this.spoofDetector.checkResourcePackSpoof(player, canaryOf.containsKey(pid), judged.contains(pid))) {
+                cleanup(pid);
+                return;
+            }
             String me = Uuids.normalize(player.getUniqueId().toString());
             if (!judged.contains(pid)) {
                 // 客户端没发 SEND_PACKS 直接回报全有/完成：按期望签名判定一次

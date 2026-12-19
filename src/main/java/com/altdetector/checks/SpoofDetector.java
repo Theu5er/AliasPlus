@@ -56,7 +56,7 @@ public class SpoofDetector implements Listener {
                 DeviceId.collect(this.plugin, data, current);
                 ClientRandomId.collect(this.plugin, data, current);
                 SelfSignedId.collect(this.plugin, data, current);
-                SkinId.collect(this.plugin, data, current);
+                SkinId.collect(this.plugin, data, current, player.protocol);
             }
             String networkId = NetworkIdDetector.currentNetworkId(player);
             if (networkId != null) current.put(NETWORK_ID, networkId);
@@ -92,6 +92,29 @@ public class SpoofDetector implements Listener {
         } catch (RuntimeException e) {
             this.plugin.getLogger().warning("[Spoof] punish failed: " + e.getMessage());
         }
+    }
+
+    /**
+     * 资源包谎报（ResourcePackSpoof）：清单里放了客户端不可能持有的随机 canary，
+     * 正常客户端一定会先发 SEND_PACKS 请求下载；跳过下载直接回报完成即为谎报。
+     *
+     * <p>判定所需状态由 PackDetector 管理（资源包流程中间态），本类只负责判定与惩罚，
+     * 与其他 spoof 维度共用同一个 punish 入口。
+     *
+     * @param hasCanary      本次清单是否附带随机 canary
+     * @param requestedPacks 客户端是否发过 SEND_PACKS（请求下载）
+     * @return true 表示已判定谎报并执行惩罚，调用方需中止后续流程并清理状态
+     */
+    public boolean checkResourcePackSpoof(Player player, boolean hasCanary, boolean requestedPacks) {
+        if (!this.plugin.resourcePackSpoofEnabled()) return false;
+        if (!hasCanary || requestedPacks) return false;
+        this.punish(Uuids.keyOf(player), PunishManager.SOURCE_RESOURCE_PACK_SPOOF);
+        try {
+            player.close();
+        } catch (RuntimeException e) {
+            this.plugin.getLogger().warning("[Spoof] close failed: " + e.getMessage());
+        }
+        return true;
     }
 
     /** 两侧都有值且不同。任一侧缺值说明没有可比基线，不算改动。 */
