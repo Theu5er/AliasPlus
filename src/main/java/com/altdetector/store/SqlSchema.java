@@ -13,15 +13,6 @@ import java.sql.Statement;
 final class SqlSchema {
 
     private static final String[] STATEMENTS = {
-            // 封禁记录：一行 = 某个账号因某个来源被封（同号同来源只留一条）
-            "CREATE TABLE IF NOT EXISTS ban_records ("
-                    + " uuid VARCHAR(64) NOT NULL,"
-                    + " name VARCHAR(64) NOT NULL,"
-                    + " source VARCHAR(32) NOT NULL,"
-                    + " trigger_uuid VARCHAR(64),"
-                    + " ts BIGINT NOT NULL,"
-                    + " PRIMARY KEY (uuid, source))",
-
             // 玩家档案
             "CREATE TABLE IF NOT EXISTS players ("
                     + " uuid VARCHAR(64) PRIMARY KEY,"

@@ -1,6 +1,6 @@
 name: Alias+
 main: com.altdetector.AltDetector
-version: "1.1.4"
+version: "1.1.5"
 api: ["1.0.0"]
 author: u5er
 load: POSTWORLD
@@ -10,5 +10,5 @@ permissions:
     description: Query a player's linked alt accounts via /alias
     default: op
   altdetector.admin:
-    description: Access /alias -stats and /alias -reload
+    description: Access /alias -reload
     default: op

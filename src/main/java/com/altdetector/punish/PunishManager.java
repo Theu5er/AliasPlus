@@ -48,16 +48,10 @@ public class PunishManager {
     private static final class PendingPunish {
         final String uuid;
         final String name;
-        /** 触发来源，统计用；仅在实际封禁成功后落库。 */
-        final String source;
-        /** 株连时指向被抓的那个人；直接封禁为 null。 */
-        final String trigger;
 
-        PendingPunish(String uuid, String name, String source, String trigger) {
+        PendingPunish(String uuid, String name) {
             this.uuid = uuid;
             this.name = name;
-            this.source = source;
-            this.trigger = trigger;
         }
     }
 
@@ -84,17 +78,12 @@ public class PunishManager {
     /**
      * 同上，并带上这次封禁的来源维度。
      *
-     * <p>来源只在封禁命令真正执行成功后才落库（见 {@link #execute}），
-     * 因此命令失败或该账号已在队列中而跳过时，不会产生统计记录。
-     * 一个账号只归到第一个封掉它的来源，所以统计各行相加等于被封账号数。
-     *
-     * @param source 触发来源，取本类 SOURCE_* 常量
+     * @param source 触发来源，取本类 SOURCE_* 常量（保留作来源标识，不落库）
      */
     public synchronized int punish(String playerUuid, String source) {
         if (playerUuid == null || playerUuid.isEmpty()) return 0;
         String target = Uuids.normalize(playerUuid);
         if (target.isEmpty()) return 0;
-        String dim = source == null || source.isEmpty() ? SOURCE_MANUAL : source;
 
         LinkedHashSet<String> targets = new LinkedHashSet<>();
         targets.add(target);
@@ -103,10 +92,8 @@ public class PunishManager {
         int queued = 0;
         for (String uuid : targets) {
             String name = store.displayName(uuid);
-            // 统计记录推迟到命令真正执行成功之后，避免"命令没成功却计入封禁数"
-            String trigger = uuid.equals(target) ? null : target;
             if (!pendingUuids.add(uuid)) continue;
-            pending.add(new PendingPunish(uuid, name, dim, trigger));
+            pending.add(new PendingPunish(uuid, name));
             queued++;
         }
         return queued;
@@ -158,12 +145,6 @@ public class PunishManager {
         }
         // 命令真的执行了才打标记：之后该账号的指纹被新账号命中时，可自动惩罚新账号
         store.markPunished(p.uuid);
-        try {
-            store.recordBan(p.uuid, p.name, p.source, p.trigger);
-        } catch (RuntimeException e) {
-            // 统计写失败不能连累已经完成的封禁
-            plugin.getLogger().warning("Failed to record ban for " + p.uuid + ": " + e.getMessage());
-        }
     }
 
     /**

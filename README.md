@@ -31,8 +31,8 @@ Alias+ currently detects:
 - `Blob Cache`
 
 - `IdFormat` — malformed identifier detection
-- `SkinId.spoof` — Alt Manager detection
-- `NetworkId.spoof` — Device Spoof detection
+- `SkinId.punsih` — Alt Manager detection
+- `SkinId.spoof` `NetworkId.spoof` — Device Spoof detection
 - `ResourcePackCache.spoof` — ResourcePackSpoof detection
 
 ### Fingerprint expiry
@@ -48,11 +48,10 @@ Enable `nethernet` in `nukkit-mot.yml`.
 
 ```
 /alias <name/uuid>      list every account related to that player
-/alias -stats           ban statistics grouped by detection vector
 /alias -reload          reload config.yml without restarting
 ```
 
-`-stats` and `-reload` require the `altdetector.admin` permission (op only by default).
+`-reload` require the `altdetector.admin` permission (op only by default).
 
 **Notes:**
 

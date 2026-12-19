@@ -14,7 +14,6 @@ import com.altdetector.checks.SelfSignedId;
 import com.altdetector.checks.SkinId;
 import com.altdetector.checks.SpoofDetector;
 import com.altdetector.command.AliasCommand;
-import com.altdetector.checks.IdFormat;
 import com.altdetector.util.Uuids;
 import com.altdetector.checks.NetworkIdDetector;
 import com.altdetector.checks.resource_pack_cache.PackDetector;
@@ -354,7 +353,7 @@ public class AltDetector extends PluginBase implements Listener {
     }
 
     /**
-     * 同上，并记下触发来源，供 /alias stats 统计。
+     * 同上，并记下触发来源。
      *
      * @param source 取 {@link PunishManager} 的 SOURCE_* 常量
      */

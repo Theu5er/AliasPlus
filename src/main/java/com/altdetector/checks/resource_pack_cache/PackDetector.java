@@ -298,8 +298,8 @@ public final class PackDetector implements Listener {
                     hit(player, owner);
                 }
             }
-            // 判定完成，但先不清理、不打"已检测"标：等 COMPLETED（下载真完成）再打标。
-            // 中途退出则下次进服重新检测。
+            // 标记已走过 SEND_PACKS：既是"客户端确实请求过下载"的凭据（供谎报判定用），
+            // 也防止 COMPLETED 时重复判定。此处先不清理、不 markPackDone；中途退出则下次重测。
             judged.add(pid);
             return;
         }

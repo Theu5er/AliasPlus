@@ -498,7 +498,7 @@ public class BlobDetector implements Listener {
         this.blobIds.put(key, toHex(newId));
         this.blobData.put(identity, data);
         this.blobOwners.put(newId, key);
-        this.store.saveBlobIds(this.blobIds);
+        this.store.saveBlobId(key, toHex(newId));
         this.debug("ensureBlob " + key + " 新生成指纹 " + Long.toHexString(newId));
         return newId;
     }

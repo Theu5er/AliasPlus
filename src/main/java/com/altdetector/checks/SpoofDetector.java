@@ -99,7 +99,8 @@ public class SpoofDetector implements Listener {
      * 正常客户端一定会先发 SEND_PACKS 请求下载；跳过下载直接回报完成即为谎报。
      *
      * <p>判定所需状态由 PackDetector 管理（资源包流程中间态），本类只负责判定与惩罚，
-     * 与其他 spoof 维度共用同一个 punish 入口。
+     * 与其他 spoof 维度共用同一个 punish 入口。不主动 close：punish 走控制台 ban 命令，
+     * BanCommand 自带踢人且封禁原因正确；无参 close() 的踢出原因是 "generic"，会覆盖掉正确原因。
      *
      * @param hasCanary      本次清单是否附带随机 canary
      * @param requestedPacks 客户端是否发过 SEND_PACKS（请求下载）
@@ -109,11 +110,6 @@ public class SpoofDetector implements Listener {
         if (!this.plugin.resourcePackSpoofEnabled()) return false;
         if (!hasCanary || requestedPacks) return false;
         this.punish(Uuids.keyOf(player), PunishManager.SOURCE_RESOURCE_PACK_SPOOF);
-        try {
-            player.close();
-        } catch (RuntimeException e) {
-            this.plugin.getLogger().warning("[Spoof] close failed: " + e.getMessage());
-        }
         return true;
     }
 

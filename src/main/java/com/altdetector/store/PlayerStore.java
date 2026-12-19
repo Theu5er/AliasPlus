@@ -14,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 
 /**
  * 玩家数据存储：H2 内嵌数据库。
@@ -24,23 +23,9 @@ import java.util.UUID;
  */
 public class PlayerStore {
 
-    /** 参与封禁统计的检测维度，顺序与 config.yml 的 checks 段一致。 */
-    private static final String[] BAN_DIMENSIONS =
-            {"DeviceId", "IdFormat", "SelfSignedId", "ClientRandomId", "NetworkID",
-                    "SkinId", "ResourcePackCache", "ResourcePackSpoof", "BlobCache",
-                    "DeviceSpoof", "AltManagerSpoof"};
-    /** 存放在 identifiers 里、可在小号身上统计覆盖的身份维度。 */
-    private static final String[] ALT_IDENTIFIER_DIMENSIONS =
-            {"DeviceId", "SelfSignedId", "ClientRandomId", "NetworkID", "SkinId"};
     /** 保留历史取值的三个维度：玩家换 ID 后旧值仍然能关联到同一个人。 */
     private static final Set<String> ALT_IDENTIFIER_HISTORY =
             Set.of("DeviceId", "SelfSignedId", "ClientRandomId");
-    /** 会主动封人的检测项（按登录数据判格式/伪造，不看历史关联）。 */
-    private static final String[] ALT_BAN_SOURCES =
-            {"IdFormat", "ResourcePackSpoof", "BlobCache", "DeviceSpoof", "AltManagerSpoof"};
-
-    /** 开发者手动调用封禁的来源标识。 */
-    private static final String SOURCE_MANUAL = "Manual";
 
     /** 标识符列宽，与 SqlSchema 保持一致；超长值直接丢弃，不让一条脏数据拖垮整次登录写入。 */
     private static final int IDENTIFIER_KIND_MAX_LENGTH = 32;
@@ -313,26 +298,23 @@ public class PlayerStore {
         touch("blobs", Uuids.normalize(playerUuid));
     }
 
-    /** Blob id 表：玩家键 -> blob id（十六进制）。 */
-    public synchronized void saveBlobIds(Map<String, String> blobIds) {
-        try {
-            this.connection.setAutoCommit(false);
-            for (Map.Entry<String, String> entry : blobIds.entrySet()) {
-                try (PreparedStatement statement = this.connection.prepareStatement(
-                        "MERGE INTO blobs (uuid, blob_id) KEY (uuid) VALUES (?, ?)")) {
-                    String key = Uuids.normalize(entry.getKey());
-                    if (key.isEmpty() || entry.getValue() == null) continue;
-                    statement.setString(1, key);
-                    statement.setString(2, entry.getValue());
-                    statement.executeUpdate();
-                }
-            }
-            this.connection.commit();
-        } catch (SQLException | RuntimeException e) {
-            rollbackQuietly();
-            throw new IllegalStateException("Failed to save blob ids", e);
-        } finally {
-            restoreAutoCommit();
+    /**
+     * 写入一个新生成的 blob 指纹（玩家键 -> blob id 十六进制）。
+     *
+     * <p>只写这一条、不碰其他指纹的 ts：首次登录的 touchBlob 早于建行，无法给新行打时间戳，
+     * 若留默认 0，带过期配置时 loadData 会把新指纹当过期剔除。已有指纹的 ts 交给 touchBlob 维护。
+     */
+    public synchronized void saveBlobId(String playerUuid, String blobId) {
+        String key = Uuids.normalize(playerUuid);
+        if (key.isEmpty() || blobId == null) return;
+        try (PreparedStatement statement = this.connection.prepareStatement(
+                "MERGE INTO blobs (uuid, blob_id, ts) KEY (uuid) VALUES (?, ?, ?)")) {
+            statement.setString(1, key);
+            statement.setString(2, blobId);
+            statement.setLong(3, System.currentTimeMillis());
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to save blob id: " + key, e);
         }
     }
 
@@ -474,61 +456,6 @@ public class PlayerStore {
     @SuppressWarnings("unchecked")
     private static List<String> claimedByOf(Map<String, Object> section) {
         return (List<String>) section.computeIfAbsent("claimed_by", ignored -> new ArrayList<String>());
-    }
-
-    /* ================================================================== */
-    /*  封禁记录                                                           */
-    /* ================================================================== */
-
-    /** 记一条封禁记录；同号同来源只保留首次（MERGE），重复触发不会刷出多条。 */
-    public synchronized void recordBan(String playerUuid, String playerName, String source, String triggerUuid) {
-        String key = Uuids.normalize(playerUuid);
-        if (key.isEmpty() || source == null || source.isEmpty()) return;
-        String name = playerName == null ? "" : playerName;
-        String trigger = triggerUuid == null || triggerUuid.isEmpty() ? null : Uuids.normalize(triggerUuid);
-        if (trigger != null && trigger.equals(key)) return;   // 自己触发自己不算株连
-        try (PreparedStatement statement = this.connection.prepareStatement(
-                "MERGE INTO ban_records (uuid, name, source, trigger_uuid, ts) KEY (uuid, source)"
-                        + " VALUES (?, ?, ?, ?, ?)")) {
-            statement.setString(1, key);
-            statement.setString(2, name);
-            statement.setString(3, source);
-            statement.setString(4, trigger);
-            statement.setLong(5, System.currentTimeMillis());
-            statement.executeUpdate();
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to record ban: " + key, e);
-        }
-    }
-
-    /** 被连坐封禁的小号数量（主号之外、由关联关系带出来的那些）。 */
-    public synchronized int countRelatedBans() {
-        Long value = readLong("SELECT COUNT(*) FROM ban_records WHERE trigger_uuid IS NOT NULL", new Object[0]);
-        return value == null ? 0 : value.intValue();
-    }
-
-    /**
-     * 被连坐封禁的小号在各维度上的分布。
-     *
-     * <p>前五项是"这个小号身上带有该维度的指纹"，后三项是"这个小号因为哪个检测项被封"。
-     * 同一个小号通常带多个维度，所以各项相加会大于小号数量。
-     */
-    public synchronized Map<String, Integer> countAltDimensions() {
-        Map<String, Integer> counts = new LinkedHashMap<>();
-        for (String dimension : BAN_DIMENSIONS) counts.put(dimension, 0);
-        String alts = "(SELECT uuid FROM ban_records WHERE trigger_uuid IS NOT NULL)";
-
-        for (String kind : ALT_IDENTIFIER_DIMENSIONS) {
-            Long value = readLong("SELECT COUNT(DISTINCT uuid) FROM identifiers WHERE kind = ? AND uuid IN " + alts, kind);
-            counts.put(kind, value == null ? 0 : value.intValue());
-        }
-        Long packs = readLong("SELECT COUNT(DISTINCT uuid) FROM pack_sig WHERE uuid IN " + alts, new Object[0]);
-        counts.put("ResourcePackCache", packs == null ? 0 : packs.intValue());
-        for (String source : ALT_BAN_SOURCES) {
-            Long value = readLong("SELECT COUNT(*) FROM ban_records WHERE source = ? AND trigger_uuid IS NOT NULL", source);
-            counts.put(source, value == null ? 0 : value.intValue());
-        }
-        return counts;
     }
 
     private void upsertPlayer(String key, String name) {

@@ -31,8 +31,8 @@ Alias+ 目前检测：
 - `Blob Cache`
 
 - `IdFormat` — 非法标识符检测
-- `SkinId.spoof` — Alt Manager 检测
-- `NetworkId.spoof` — Device Spoof 检测
+- `SkinId.punish` — Alt Manager 检测
+- `SkinId.spoof` `NetworkId.spoof` — Device Spoof 检测
 - `ResourcePackCache.spoof` — ResourcePackSpoof 检测
 
 ### 指纹时效
@@ -48,11 +48,10 @@ Alias+ 目前检测：
 
 ```
 /alias <名称/uuid>      列出与该玩家关联的全部账号
-/alias -stats            按检测维度统计封禁情况
 /alias -reload           重载 config.yml，不用重启
 ```
 
-`-stats` 和 `-reload` 需要 `altdetector.admin` 权限（默认仅 op）。
+`-reload` 需要 `altdetector.admin` 权限（默认仅 op）。
 
 **注意事项：**
 
