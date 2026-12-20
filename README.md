@@ -31,7 +31,7 @@ Alias+ currently detects:
 - `Blob Cache`
 
 - `IdFormat` — malformed identifier detection
-- `SkinId.punsih` — Alt Manager detection
+- `SkinId.punish` — Alt Manager detection
 - `SkinId.spoof` `NetworkId.spoof` — Device Spoof detection
 - `ResourcePackCache.spoof` — ResourcePackSpoof detection
 
