@@ -257,6 +257,11 @@ public class AltDetector extends PluginBase implements Listener {
         return cmd.isEmpty() ? "ban %player%" : cmd;
     }
 
+    /** 是否把每次惩罚写入 punish.log（config.yml 的 punish.log）。 */
+    public boolean getPunishLogEnabled() {
+        return this.config.getBoolean("punish.log", true);
+    }
+
     /* ================================================================== */
     /*  开发者 API                                                        */
     /* ================================================================== */
@@ -385,17 +390,15 @@ public class AltDetector extends PluginBase implements Listener {
         // 档案 + 登录标识符一次落盘：原来要写 4 次盘，语义不变
         Map<String, String> identifiers = new LinkedHashMap<>();
         boolean badIdFormat = false;
-        boolean badClientRandomId = false;
         if (lcd != null) {
             if (DeviceId.collect(this, lcd, identifiers)) badIdFormat = true;
-            if (ClientRandomId.collect(this, lcd, identifiers)) badClientRandomId = true;
+            ClientRandomId.collect(this, lcd, identifiers);
             if (SelfSignedId.collect(this, lcd, identifiers)) badIdFormat = true;
             SkinId.collect(this, lcd, identifiers, player.protocol);
         }
 
         store.storeLogin(key, playerName, identifiers);
         if (badIdFormat) this.punish(key, PunishManager.SOURCE_ID_FORMAT);
-        if (badClientRandomId) this.punish(key, PunishManager.SOURCE_CLIENT_RANDOM_ID);
 
         if (skinIdPunishEnabled() && identifiers.containsKey("SkinId")) {
             Set<String> skinAlts = getRelatedByDimension(key).get("SkinId");

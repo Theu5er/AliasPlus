@@ -35,3 +35,5 @@ debug:
 punish:
   # %player% = player name, %uuid% = player uuid
   command: "ban %player% test"
+  # Log every punishment to punish.log (in the plugin data folder)
+  log: true

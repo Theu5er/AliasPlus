@@ -34,3 +34,5 @@ debug:
 punish:
   # %player% = 玩家名，%uuid% = 玩家 uuid
   command: "ban %player% test"
+  # 把每次惩罚记录到 punish.log（位于插件数据目录）
+  log: true

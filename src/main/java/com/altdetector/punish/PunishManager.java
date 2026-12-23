@@ -29,7 +29,6 @@ public class PunishManager {
 
     /** 封禁来源：自动检测项 + 开发者手动调用。 */
     public static final String SOURCE_ID_FORMAT = "IdFormat";
-    public static final String SOURCE_CLIENT_RANDOM_ID = "ClientRandomId";
     public static final String SOURCE_SKIN_ID = "SkinId";
     public static final String SOURCE_RESOURCE_PACK_SPOOF = "ResourcePackSpoof";
     public static final String SOURCE_BLOB_CACHE = "BlobCache";
@@ -48,10 +47,13 @@ public class PunishManager {
     private static final class PendingPunish {
         final String uuid;
         final String name;
+        /** 触发来源，仅用于 punish.log 记录。 */
+        final String source;
 
-        PendingPunish(String uuid, String name) {
+        PendingPunish(String uuid, String name, String source) {
             this.uuid = uuid;
             this.name = name;
+            this.source = source;
         }
     }
 
@@ -85,6 +87,7 @@ public class PunishManager {
         String target = Uuids.normalize(playerUuid);
         if (target.isEmpty()) return 0;
 
+        String origin = source == null || source.isEmpty() ? SOURCE_MANUAL : source;
         LinkedHashSet<String> targets = new LinkedHashSet<>();
         targets.add(target);
         targets.addAll(plugin.getRelatedAccounts(target));
@@ -93,7 +96,7 @@ public class PunishManager {
         for (String uuid : targets) {
             String name = store.displayName(uuid);
             if (!pendingUuids.add(uuid)) continue;
-            pending.add(new PendingPunish(uuid, name));
+            pending.add(new PendingPunish(uuid, name, origin));
             queued++;
         }
         return queued;
@@ -145,6 +148,21 @@ public class PunishManager {
         }
         // 命令真的执行了才打标记：之后该账号的指纹被新账号命中时，可自动惩罚新账号
         store.markPunished(p.uuid);
+        if (plugin.getPunishLogEnabled()) writeLog(p);
+    }
+
+    /** 追加一条英文惩罚记录到 punish.log（在插件数据目录下）。写失败只告警，不影响封禁。 */
+    private void writeLog(PendingPunish p) {
+        String time = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new java.util.Date());
+        String line = time + " | uuid=" + store.uuidOf(p.uuid)
+                + " | name=" + p.name
+                + " | source=" + p.source + System.lineSeparator();
+        try (java.io.FileWriter writer = new java.io.FileWriter(
+                new java.io.File(plugin.getDataFolder(), "punish.log"), true)) {
+            writer.write(line);
+        } catch (Exception e) {
+            plugin.getLogger().warning("Failed to write punish.log: " + e.getMessage());
+        }
     }
 
     /**
