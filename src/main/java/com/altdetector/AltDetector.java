@@ -13,6 +13,7 @@ import com.altdetector.checks.DeviceId;
 import com.altdetector.checks.SelfSignedId;
 import com.altdetector.checks.SkinId;
 import com.altdetector.checks.SpoofDetector;
+import com.altdetector.bstats.Metrics;
 import com.altdetector.command.AliasCommand;
 import com.altdetector.util.Uuids;
 import com.altdetector.checks.NetworkIdDetector;
@@ -121,6 +122,9 @@ public class AltDetector extends PluginBase implements Listener {
         this.getServer().getPluginManager().registerEvents(this.networkIdDetector, this);
 
         this.getServer().getCommandMap().register("alias", new AliasCommand(this, store));
+
+        // bStats 匿名使用统计（插件 ID 36295）；服务器可在 plugins/bStats/config.yml 关闭
+        new Metrics(this, 36295);
     }
 
     @Override
