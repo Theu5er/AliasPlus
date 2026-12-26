@@ -20,22 +20,22 @@ public final class DeviceId {
     /**
      * 采集并写入 {@code identifiers}。
      *
-     * @return true 表示格式非法（调用方据此触发惩罚）
+     * @return 违规原因键（{@code IdFormat.DeviceIdA} / {@code IdFormat.DeviceIdB}），
+     *         正常或跳过时返回 null
      */
-    public static boolean collect(AltDetector plugin, LoginChainData data, Map<String, String> identifiers) {
-        if (!plugin.deviceEnabled()) return false;
+    public static String collect(AltDetector plugin, LoginChainData data, Map<String, String> identifiers) {
+        if (!plugin.deviceEnabled()) return null;
 
         String rawDevice = data.getDeviceId();
-        if (rawDevice == null || rawDevice.isEmpty()) return false;
+        if (rawDevice == null || rawDevice.isEmpty()) return null;
 
-        // 开关打开时：格式必须合法，且要和上报的平台吻合
         IdFormat.Format format = IdFormat.parse(rawDevice);
-        boolean accept = !plugin.idFormatEnabled()
-                || (format != IdFormat.Format.INVALID
-                    && IdFormat.matchesPlatform(format, data.getDeviceOS()));
-        if (!accept) return true;
+        if (plugin.idFormatEnabled()) {
+            if (format == IdFormat.Format.INVALID) return "IdFormat.DeviceIdA";
+            if (!IdFormat.matchesPlatform(format, data.getDeviceOS())) return "IdFormat.DeviceIdB";
+        }
 
         identifiers.put("DeviceId", Hashes.sha256(rawDevice));
-        return false;
+        return null;
     }
 }

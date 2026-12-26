@@ -257,6 +257,16 @@ public class AltDetector extends PluginBase implements Listener {
         return cmd.isEmpty() ? "ban %player%" : cmd;
     }
 
+    /**
+     * 取自定义惩罚原因文本（config.yml 的 punish.reasons.<key>）。
+     * 未配置或为空时回退 punish.reasons.default，再兜底 "Ban Evading"。
+     */
+    public String getPunishReason(String key) {
+        String text = this.config.getString("punish.reasons." + key, "").trim();
+        if (text.isEmpty()) text = this.config.getString("punish.reasons.default", "Ban Evading").trim();
+        return text.isEmpty() ? "Ban Evading" : text;
+    }
+
     /** 是否把每次惩罚写入 punish.log（config.yml 的 punish.log）。 */
     public boolean getPunishLogEnabled() {
         return this.config.getBoolean("punish.log", true);
@@ -367,6 +377,15 @@ public class AltDetector extends PluginBase implements Listener {
     }
 
     /**
+     * 同上，并直接指定 %reason% 的文本（多个原因用换行拼好传入）。
+     *
+     * @param reason 已解析好的原因文本；为空时按 source 回退到默认原因
+     */
+    public int punish(String playerUuid, String source, String reason) {
+        return this.punishManager == null ? 0 : this.punishManager.punish(playerUuid, source, reason);
+    }
+
+    /**
      * 开发者 API：该账号是否已被惩罚过（本插件执行过惩罚命令，或已在服务器封禁列表）。
      * 供"新账号命中已惩罚账号的指纹时自动惩罚"等扩展逻辑使用。
      */
@@ -389,16 +408,24 @@ public class AltDetector extends PluginBase implements Listener {
 
         // 档案 + 登录标识符一次落盘：原来要写 4 次盘，语义不变
         Map<String, String> identifiers = new LinkedHashMap<>();
-        boolean badIdFormat = false;
+        List<String> idFormatReasons = new ArrayList<>();
         if (lcd != null) {
-            if (DeviceId.collect(this, lcd, identifiers)) badIdFormat = true;
+            String deviceReason = DeviceId.collect(this, lcd, identifiers);
+            if (deviceReason != null) idFormatReasons.add(deviceReason);
             ClientRandomId.collect(this, lcd, identifiers);
-            if (SelfSignedId.collect(this, lcd, identifiers)) badIdFormat = true;
+            if (SelfSignedId.collect(this, lcd, identifiers)) idFormatReasons.add("IdFormat.SelfSignedId");
             SkinId.collect(this, lcd, identifiers, player.protocol);
         }
 
         store.storeLogin(key, playerName, identifiers);
-        if (badIdFormat) this.punish(key, PunishManager.SOURCE_ID_FORMAT);
+        if (!idFormatReasons.isEmpty()) {
+            StringBuilder reason = new StringBuilder();
+            for (String reasonKey : idFormatReasons) {
+                if (reason.length() > 0) reason.append('\n');
+                reason.append(this.getPunishReason(reasonKey));
+            }
+            this.punish(key, PunishManager.SOURCE_ID_FORMAT, reason.toString());
+        }
 
         if (skinIdPunishEnabled() && identifiers.containsKey("SkinId")) {
             Set<String> skinAlts = getRelatedByDimension(key).get("SkinId");

@@ -32,7 +32,21 @@ expire:
 debug:
   blobcache: false
 punish:
-  # %player% = 玩家名，%uuid% = 玩家 uuid
-  command: "ban %player% test"
+  # %player% = 玩家名，%uuid% = 玩家 uuid，%reason% = 下方 reasons 中对应的原因
+  command: "ban %player% %reason%"
+  # %reason% 的自定义文本；缺失或留空时回退到 default
+  reasons:
+    default: "Ban Evading"
+    SkinId:
+      punish: "Alt Manager"
+      spoof: "Device Spoof (SkinId)"
+    NetworkID:
+      spoof: "Device Spoof (NetworkID)"
+    ResourcePackCache:
+      spoof: "Resource Pack Spoof"
+    IdFormat:
+      DeviceIdA: "Invalid DeviceId"
+      DeviceIdB: "Unexpected DeviceId Format"
+      SelfSignedId: "Invalid SelfSignedId"
   # 把每次惩罚记录到 punish.log（位于插件数据目录）
   log: true

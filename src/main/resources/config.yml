@@ -33,7 +33,21 @@ expire:
 debug:
   blobcache: false
 punish:
-  # %player% = player name, %uuid% = player uuid
-  command: "ban %player% test"
+  # %player% = player name, %uuid% = player uuid, %reason% = reason from reasons below
+  command: "ban %player% %reason%"
+  # Custom reason text for %reason%; falls back to default when missing or empty
+  reasons:
+    default: "Ban Evading"
+    SkinId:
+      punish: "Alt Manager"
+      spoof: "Device Spoof (SkinId)"
+    NetworkID:
+      spoof: "Device Spoof (NetworkID)"
+    ResourcePackCache:
+      spoof: "Resource Pack Spoof"
+    IdFormat:
+      DeviceIdA: "Invalid DeviceId"
+      DeviceIdB: "Unexpected DeviceId Format"
+      SelfSignedId: "Invalid SelfSignedId"
   # Log every punishment to punish.log (in the plugin data folder)
   log: true

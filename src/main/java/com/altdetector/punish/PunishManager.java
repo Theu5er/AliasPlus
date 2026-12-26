@@ -23,6 +23,7 @@ import java.util.Set;
  * <ul>
  *   <li>{@code %player%} —— 玩家名（以控制台身份执行）</li>
  *   <li>{@code %uuid%} —— 玩家 uuid</li>
+ *   <li>{@code %reason%} —— 自定义惩罚原因（config.yml 的 punish.reasons）</li>
  * </ul>
  */
 public class PunishManager {
@@ -49,11 +50,14 @@ public class PunishManager {
         final String name;
         /** 触发来源，仅用于 punish.log 记录。 */
         final String source;
+        /** 已解析好的 %reason% 文本（多个原因以换行分隔）。 */
+        final String reason;
 
-        PendingPunish(String uuid, String name, String source) {
+        PendingPunish(String uuid, String name, String source, String reason) {
             this.uuid = uuid;
             this.name = name;
             this.source = source;
+            this.reason = reason;
         }
     }
 
@@ -80,14 +84,25 @@ public class PunishManager {
     /**
      * 同上，并带上这次封禁的来源维度。
      *
-     * @param source 触发来源，取本类 SOURCE_* 常量（保留作来源标识，不落库）
+     * @param source 触发来源，取本类 SOURCE_* 常量（写入 punish.log）
      */
     public synchronized int punish(String playerUuid, String source) {
+        return punish(playerUuid, source, null);
+    }
+
+    /**
+     * 同上，并直接指定 %reason% 文本。
+     *
+     * @param reason 已解析好的原因文本；为空时按 source 查 punish.reasons 配置
+     */
+    public synchronized int punish(String playerUuid, String source, String reason) {
         if (playerUuid == null || playerUuid.isEmpty()) return 0;
         String target = Uuids.normalize(playerUuid);
         if (target.isEmpty()) return 0;
 
         String origin = source == null || source.isEmpty() ? SOURCE_MANUAL : source;
+        String finalReason = reason == null || reason.isEmpty()
+                ? plugin.getPunishReason(reasonKeyOf(origin)) : reason;
         LinkedHashSet<String> targets = new LinkedHashSet<>();
         targets.add(target);
         targets.addAll(plugin.getRelatedAccounts(target));
@@ -96,10 +111,19 @@ public class PunishManager {
         for (String uuid : targets) {
             String name = store.displayName(uuid);
             if (!pendingUuids.add(uuid)) continue;
-            pending.add(new PendingPunish(uuid, name, origin));
+            pending.add(new PendingPunish(uuid, name, origin, finalReason));
             queued++;
         }
         return queued;
+    }
+
+    /** 惩罚来源 → punish.reasons 下的配置键；其余（BlobCache/Manual/IdFormat 默认）走 default。 */
+    private static String reasonKeyOf(String source) {
+        if (SOURCE_SKIN_ID.equals(source)) return "SkinId.punish";
+        if (SOURCE_ALT_MANAGER_SPOOF.equals(source)) return "SkinId.spoof";
+        if (SOURCE_DEVICE_SPOOF.equals(source)) return "NetworkID.spoof";
+        if (SOURCE_RESOURCE_PACK_SPOOF.equals(source)) return "ResourcePackCache.spoof";
+        return "default";
     }
 
     /** 服务器即将关闭时调用：同步执行所有仍在队列中的惩罚，不丢失。 */
@@ -134,7 +158,8 @@ public class PunishManager {
         String playerArg = safeName.indexOf(' ') >= 0 ? "\"" + safeName + "\"" : safeName;
         String cmd = plugin.getPunishCommand()
                 .replace("%player%", playerArg)
-                .replace("%uuid%", store.uuidOf(p.uuid));
+                .replace("%uuid%", store.uuidOf(p.uuid))
+                .replace("%reason%", p.reason);
         boolean ok;
         try {
             ok = plugin.getServer().dispatchCommand(plugin.getServer().getConsoleSender(), cmd);
