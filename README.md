@@ -2,7 +2,9 @@
 
 **English** | [中文](./README.zh.md)
 
-Alternate account detection plugin for Minecraft Bedrock Edition, built on the Nukkit-MOT core.
+Are you tired of the **endless alts** on your server? You tried banning them, but they just used a **VPN** or **spoofer** and **bypassed** your **IP/device ban**.
+
+You're not alone. Over the past few years, this has been a headache for countless server owners — and **Alias+** was built for exactly this.
 
 **Advantages:**
 
