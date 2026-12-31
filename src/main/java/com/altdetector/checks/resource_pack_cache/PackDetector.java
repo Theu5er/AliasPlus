@@ -158,15 +158,23 @@ public final class PackDetector implements Listener {
         } else {
             sig = randomSignature();
             if (sig == null) {
-                // 签名空间已用尽：放弃本次指纹检测，不卡死登录流程
+                // 签名空间已用尽：放弃本次指纹检测，不卡死登录流程；
+                // 必须先剥离 loader 注册的全部 S/F 包，否则客户端会收到非法 manifest 的占位包
                 plugin.getLogger().warning("[Pack] no available signature (bits=" + bits + "), skip fingerprint check");
+                keepServerPacks((ResourcePacksInfoPacket) event.getPacket(), null);
                 return;
             }
             plant = true;
         }
 
         UUID[] order = buildManifest((ResourcePacksInfoPacket) event.getPacket(), sig, player.getUniqueId());
-        if (order == null) return; // 清单改写失败，放弃本次，别让下游对不上号
+        if (order == null) {
+            // 清单改写失败，放弃本次检测：释放占位、清理可能已注册的 canary，并剥离 S/F
+            if (plant) pendingSignatures.remove(sig);
+            cleanup(player.getUniqueId());
+            keepServerPacks((ResourcePacksInfoPacket) event.getPacket(), null);
+            return;
+        }
 
         String prev = expectSig.put(player.getUniqueId(), sig);
         if (prev != null) pendingSignatures.remove(prev);
