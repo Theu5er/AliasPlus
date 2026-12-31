@@ -318,8 +318,7 @@ public class PlayerStore {
         }
     }
 
-    /** Blob 命中关系：owner -> [claimer]。 */
-    /** 新增一条指纹命中关系；同一对重复写入是幂等的（MERGE 语义）。 */
+    /** 新增一条 Blob 指纹命中关系；同一对重复写入是幂等的（MERGE 语义）。 */
     public synchronized void addBlobClaim(String ownerUuid, String claimerUuid) {
         String owner = Uuids.normalize(ownerUuid);
         String claimer = Uuids.normalize(claimerUuid);

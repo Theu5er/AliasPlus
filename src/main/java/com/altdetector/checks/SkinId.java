@@ -28,25 +28,24 @@ public final class SkinId {
     private SkinId() {
     }
 
-    public static boolean collect(AltDetector plugin, LoginChainData data, Map<String, String> identifiers, int protocol) {
-        if (!plugin.skinIdEnabled()) return false;
+    public static void collect(AltDetector plugin, LoginChainData data, Map<String, String> identifiers, int protocol) {
+        if (!plugin.skinIdEnabled()) return;
         // 低于 1.13.0 的默认皮肤走经典系统，SkinId 语义不同且无实测基线，跳过采集
-        if (protocol < MIN_PROTOCOL_PERSONA) return false;
+        if (protocol < MIN_PROTOCOL_PERSONA) return;
 
         JsonObject rawData = data.getRawData();
         try {
-            if (rawData == null || isSkipped(rawData)) return false;
-            if (!rawData.has(RAW_KEY) || rawData.get(RAW_KEY).isJsonNull()) return false;
+            if (rawData == null || isSkipped(rawData)) return;
+            if (!rawData.has(RAW_KEY) || rawData.get(RAW_KEY).isJsonNull()) return;
 
             String skinId = rawData.get(RAW_KEY).getAsString();
-            if (skinId.isEmpty()) return false;
+            if (skinId.isEmpty()) return;
 
             String hashed = Hashes.sha256(skinId);
-            if (hashed == null) return false;
+            if (hashed == null) return;
             identifiers.put(RAW_KEY, hashed);
         } catch (Exception ignored) {
         }
-        return false;
     }
 
     /** Persona 皮肤与市场皮肤不参与采集。 */

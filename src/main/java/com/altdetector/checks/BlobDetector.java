@@ -1,4 +1,4 @@
-package com.altdetector.checks.blob_cache;
+package com.altdetector.checks;
 
 import com.altdetector.punish.PunishManager;
 
@@ -12,7 +12,8 @@ import cn.nukkit.level.Level;
 import cn.nukkit.level.util.BitArrayVersion;
 import cn.nukkit.level.util.PalettedBlockStorage;
 import cn.nukkit.math.BlockVector3;
-import cn.nukkit.network.Network;
+import cn.nukkit.network.protocol.ClientCacheBlobStatusPacket;
+import cn.nukkit.network.protocol.ClientCacheMissResponsePacket;
 import cn.nukkit.network.protocol.ClientCacheStatusPacket;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.LevelChunkPacket;
@@ -23,8 +24,6 @@ import cn.nukkit.network.protocol.types.SubChunkRequestResult;
 import cn.nukkit.scheduler.TaskHandler;
 import com.altdetector.AltDetector;
 import com.altdetector.util.Uuids;
-import com.altdetector.checks.blob_cache.protocol.ClientCacheBlobStatusPacket;
-import com.altdetector.checks.blob_cache.protocol.ClientCacheMissResponsePacket;
 import com.altdetector.store.PlayerStore;
 import com.altdetector.util.XxHash64;
 
@@ -53,17 +52,39 @@ import java.util.concurrent.ConcurrentHashMap;
 public class BlobDetector implements Listener {
 
     private static final int MIN_BLOB_PROTOCOL = ProtocolInfo.v1_18_0;
+    /** 1.18.30 起主世界 biome 改为 3D 分段；此前是 2D 256 列，只占 1 个 blob。 */
+    private static final int PROTOCOL_3D_BIOMES = ProtocolInfo.v1_18_30;
+    /** 1.19.80 起负段 subchunk 从 V8({8,0}) 改为 V9({9,0,-4+i})。 */
+    private static final int PROTOCOL_NEG_SUBCHUNK_V9 = ProtocolInfo.v1_19_80;
     private static final int OVERWORLD_BIOME_SECTIONS = 24;
+    private static final int LEGACY_BIOME_COLUMNS = 256;
     private static final int NEGATIVE_SUB_CHUNKS = 4;
 
-    private static final byte[][] NEG_BLOBS = new byte[NEGATIVE_SUB_CHUNKS][];
-    private static final long[] NEG_BLOB_HASHES = new long[NEGATIVE_SUB_CHUNKS];
+    /** V8 负段：4 个槽内容相同，核心 negativeSubChunkBlobsV8 均为 {8,0}。 */
+    private static final byte[] NEG_BLOB_V8 = new byte[]{(byte) 8, (byte) 0};
+    private static final long[] NEG_BLOB_HASHES_V8 = new long[NEGATIVE_SUB_CHUNKS];
+    private static final byte[][] NEG_BLOBS_V9 = new byte[NEGATIVE_SUB_CHUNKS][];
+    private static final long[] NEG_BLOB_HASHES_V9 = new long[NEGATIVE_SUB_CHUNKS];
 
     static {
+        long v8Hash = XxHash64.hash(NEG_BLOB_V8, 0L);
         for (int i = 0; i < NEGATIVE_SUB_CHUNKS; i++) {
-            NEG_BLOBS[i] = new byte[]{(byte) 9, (byte) 0, (byte) (-4 + i)};
-            NEG_BLOB_HASHES[i] = XxHash64.hash(NEG_BLOBS[i], 0L);
+            NEG_BLOB_HASHES_V8[i] = v8Hash;
+            NEG_BLOBS_V9[i] = new byte[]{(byte) 9, (byte) 0, (byte) (-4 + i)};
+            NEG_BLOB_HASHES_V9[i] = XxHash64.hash(NEG_BLOBS_V9[i], 0L);
         }
+    }
+
+    private static boolean useV9Negative(int protocol) {
+        return protocol >= PROTOCOL_NEG_SUBCHUNK_V9;
+    }
+
+    private static long[] negBlobHashes(int protocol) {
+        return useV9Negative(protocol) ? NEG_BLOB_HASHES_V9 : NEG_BLOB_HASHES_V8;
+    }
+
+    private static byte[] negBlob(int protocol, int index) {
+        return useV9Negative(protocol) ? NEG_BLOBS_V9[index] : NEG_BLOB_V8;
     }
 
     private static final int[] BIOME_POOL = {1, 2, 3, 4, 5};
@@ -82,7 +103,8 @@ public class BlobDetector implements Listener {
 
     private Map<String, String> blobIds = new ConcurrentHashMap<>();
     private Map<String, List<String>> blobClaims = new LinkedHashMap<>();
-    private final Map<UUID, byte[]> blobData = new ConcurrentHashMap<>();
+    /** blob hash → 指纹内容（按 hash 缓存，避免同账号跨协议数据互相覆盖）。 */
+    private final Map<Long, byte[]> blobData = new ConcurrentHashMap<>();
     /** blobId → 指纹主人的 uuid。 */
     private final Map<Long, String> blobOwners = new ConcurrentHashMap<>();
     private final Map<UUID, Set<Long>> pendingProbe = new ConcurrentHashMap<>();
@@ -108,16 +130,6 @@ public class BlobDetector implements Listener {
     /* ================================================================== */
     /*  生命周期                                                          */
     /* ================================================================== */
-
-    public void registerPackets() {
-        try {
-            Network network = plugin.getServer().getNetwork();
-            network.registerPacket((byte) ProtocolInfo.CLIENT_CACHE_BLOB_STATUS_PACKET, ClientCacheBlobStatusPacket.class);
-            network.registerPacket((byte) ProtocolInfo.CLIENT_CACHE_MISS_RESPONSE_PACKET, ClientCacheMissResponsePacket.class);
-        } catch (Exception e) {
-            plugin.getLogger().warning("Failed to register blob cache packet: " + e);
-        }
-    }
 
     public void loadData() {
         this.blobIds = new ConcurrentHashMap<>();
@@ -178,7 +190,7 @@ public class BlobDetector implements Listener {
         }
         // 确保该账号的指纹记录存在
         try {
-            this.ensureBlob(Uuids.keyOf(player));
+            this.ensureBlob(Uuids.keyOf(player), player.protocol);
         } catch (Exception ignored) {
         }
 
@@ -217,9 +229,9 @@ public class BlobDetector implements Listener {
         }
 
         if (packet instanceof ClientCacheBlobStatusPacket) {
-            ClientCacheBlobStatusPacket status = (ClientCacheBlobStatusPacket) packet;
-            event.setCancelled();
-            this.handleBlobStatus(player, status);
+            // 不取消事件：让核心的 ClientCacheBlobStatusProcessor 照常处理区块缓存，
+            // Alias+ 只旁听 hit/miss 做指纹关联
+            this.handleBlobStatus(player, (ClientCacheBlobStatusPacket) packet);
             return;
         }
 
@@ -294,7 +306,7 @@ public class BlobDetector implements Listener {
         }
 
         String identityKey = Uuids.keyOf(player);
-        long ownId = this.ensureBlob(identityKey);
+        long ownId = this.ensureBlob(identityKey, player.protocol);
 
         // 完整扫描：引用全部已知指纹（含其自身——自身 miss 会被下发打标，
         // 使该设备缓存住此账号的指纹，供之后同设备其他账号命中）
@@ -367,9 +379,10 @@ public class BlobDetector implements Listener {
         int bz = PROBE_CHUNK_BASE + ((base >>> 16) & 0xFFFF);
         this.debug("probe " + player.getName() + " 指纹数=" + ids.size() + " 区块基址=(" + bx + "," + bz + ")");
 
+        long[] negHashes = negBlobHashes(player.protocol);
         Set<Long> pending = ConcurrentHashMap.newKeySet();
         Set<Long> chunks = ConcurrentHashMap.newKeySet();
-        for (long h : NEG_BLOB_HASHES) pending.add(h);
+        for (long h : negHashes) pending.add(h);
 
         // 合并探测：一个 cacheEnabled 区块可引用多个 blob（blobIds = subChunkCount 个
         // subchunk blob + 1 个 biome blob）。前 4 个 subchunk 槽固定放共享负段 blob
@@ -390,7 +403,7 @@ public class BlobDetector implements Listener {
                 pk.subChunkCount = NEGATIVE_SUB_CHUNKS + fpsInSubchunks;
                 pk.cacheEnabled = true;
                 long[] blobIds = new long[pk.subChunkCount + 1];
-                System.arraycopy(NEG_BLOB_HASHES, 0, blobIds, 0, NEGATIVE_SUB_CHUNKS);
+                System.arraycopy(negHashes, 0, blobIds, 0, NEGATIVE_SUB_CHUNKS);
                 for (int j = 0; j < fpsInSubchunks; j++)
                     blobIds[NEGATIVE_SUB_CHUNKS + j] = batch.get(j);
                 blobIds[blobIds.length - 1] = batch.get(batch.size() - 1); // biome 槽
@@ -414,35 +427,43 @@ public class BlobDetector implements Listener {
         String identityKey = Uuids.keyOf(player);
         Set<Long> pending = this.pendingProbe.get(uuid);
         if (pending == null || pending.isEmpty()) return;
-        this.debug("收到 blob 响应 " + player.getName() + " miss=" + status.missIds.length + " hit=" + status.hitIds.length + " 待确认=" + pending.size());
+        this.debug("收到 blob 响应 " + player.getName() + " miss=" + status.missHashes.length + " hit=" + status.hitHashes.length + " 待确认=" + pending.size());
 
-        ClientCacheMissResponsePacket missResponse = null;
-        for (long id : status.missIds) {
+        List<Long> missHashes = new ArrayList<>();
+        List<byte[]> missPayloads = new ArrayList<>();
+        for (long id : status.missHashes) {
             if (!pending.contains(id)) continue;
             String owner = this.blobOwners.get(id);
             if (owner != null && !owner.equals(identityKey)) {
                 continue;
             }
-            byte[] data = this.getBlobData(id);
+            byte[] data = this.getBlobData(id, player.protocol);
             if (data == null) continue;
-            if (missResponse == null) missResponse = new ClientCacheMissResponsePacket();
-            missResponse.blobs.put(id, data);
+            missHashes.add(id);
+            missPayloads.add(data);
         }
-        if (missResponse != null) {
+        if (!missHashes.isEmpty()) {
+            ClientCacheMissResponsePacket missResponse = new ClientCacheMissResponsePacket();
+            missResponse.hashes = new long[missHashes.size()];
+            missResponse.payloads = new byte[missPayloads.size()][];
+            for (int i = 0; i < missHashes.size(); i++) {
+                missResponse.hashes[i] = missHashes.get(i);
+                missResponse.payloads[i] = missPayloads.get(i);
+            }
             player.dataPacket(missResponse);
         }
 
-        for (long id : status.hitIds) {
+        for (long id : status.hitHashes) {
             if (!pending.contains(id)) continue;
             String owner = this.blobOwners.get(id);
             if (owner == null) continue; // 共享负段 hit：仅说明设备玩过本服，与小号判断无关，静默跳过
             if (owner.equals(identityKey)) continue;
-                this.debug("  命中指纹 owner=" + owner + " → 连坐 " + identityKey);
+            this.debug("  命中指纹 owner=" + owner + " → 连坐 " + identityKey);
             this.addBlobClaim(owner, identityKey, player);
         }
 
-        pending.removeAll(this.toSet(status.missIds));
-        pending.removeAll(this.toSet(status.hitIds));
+        pending.removeAll(this.toSet(status.missHashes));
+        pending.removeAll(this.toSet(status.hitHashes));
         if (pending.isEmpty()) {
             this.pendingProbe.remove(uuid);
             this.pendingChunks.remove(uuid);
@@ -484,7 +505,7 @@ public class BlobDetector implements Listener {
     /* ================================================================== */
 
     /** 确保该账号的指纹 blob 存在并返回 id；指纹内容由身份键确定性派生。 */
-    private long ensureBlob(String ownerKey) {
+    private long ensureBlob(String ownerKey, int protocol) {
         String key = Uuids.normalize(ownerKey);
         String hex = this.blobIds.get(key);
         Long id = hex != null ? this.parseBlobId(hex) : null;
@@ -493,34 +514,51 @@ public class BlobDetector implements Listener {
             return id;
         }
         UUID identity = Uuids.blobIdentity(key);
-        byte[] data = this.buildBiomeBlob(identity);
+        byte[] data = this.buildBiomeBlob(identity, protocol);
         long newId = XxHash64.hash(data, 0L);
         this.blobIds.put(key, toHex(newId));
-        this.blobData.put(identity, data);
+        this.blobData.put(newId, data);
         this.blobOwners.put(newId, key);
         this.store.saveBlobId(key, toHex(newId));
         this.debug("ensureBlob " + key + " 新生成指纹 " + Long.toHexString(newId));
         return newId;
     }
 
-    private byte[] getBlobData(long blobId) {
-        for (int i = 0; i < NEG_BLOB_HASHES.length; i++) {
-            if (NEG_BLOB_HASHES[i] == blobId) return NEG_BLOBS[i];
+    private byte[] getBlobData(long blobId, int protocol) {
+        long[] negHashes = negBlobHashes(protocol);
+        for (int i = 0; i < NEGATIVE_SUB_CHUNKS; i++) {
+            if (negHashes[i] == blobId) return negBlob(protocol, i);
         }
+        byte[] cached = this.blobData.get(blobId);
+        if (cached != null) return cached;
         String ownerKey = this.blobOwners.get(blobId);
         if (ownerKey == null) return null;
         UUID identity = Uuids.blobIdentity(ownerKey);
-        byte[] data = this.blobData.get(identity);
-        if (data == null) {
-            data = this.buildBiomeBlob(identity);
-            this.blobData.put(identity, data);
+        byte[] data = this.buildBiomeBlob(identity, protocol);
+        // 跨协议混服：库里指纹可能是另一 biome 格式生成的，按当前协议重建会对不上 hash；
+        // 此时回退另一种格式，保证下发内容与内容寻址 hash 一致
+        if (XxHash64.hash(data, 0L) != blobId) {
+            byte[] alt = this.buildBiomeBlob(identity,
+                    protocol < PROTOCOL_3D_BIOMES ? PROTOCOL_3D_BIOMES : MIN_BLOB_PROTOCOL);
+            if (XxHash64.hash(alt, 0L) != blobId) return null; // 两种格式都对不上，宁可不下发也不发错内容
+            data = alt;
         }
+        this.blobData.put(blobId, data);
         return data;
     }
 
-    private byte[] buildBiomeBlob(UUID uuid) {
+    private byte[] buildBiomeBlob(UUID uuid, int protocol) {
         cn.nukkit.utils.BinaryStream stream = new cn.nukkit.utils.BinaryStream();
         Random rng = new Random(uuid.getMostSignificantBits() ^ uuid.getLeastSignificantBits());
+        if (protocol < PROTOCOL_3D_BIOMES) {
+            // 1.18.0–1.18.29：2D biome（256 列），核心 write2DBiomes / writeColumns 打包成 1 个 blob
+            byte[] columns = new byte[LEGACY_BIOME_COLUMNS];
+            for (int i = 0; i < columns.length; i++) {
+                columns[i] = (byte) BIOME_POOL[rng.nextInt(BIOME_POOL.length)];
+            }
+            PalettedBlockStorage.fromBiomeColumns(columns).writeTo(stream);
+            return stream.getBuffer();
+        }
         for (int i = 0; i < OVERWORLD_BIOME_SECTIONS; i++) {
             PalettedBlockStorage storage = PalettedBlockStorage.createWithDefaultState(
                     BitArrayVersion.V0, BIOME_POOL[rng.nextInt(BIOME_POOL.length)]);
@@ -552,7 +590,7 @@ public class BlobDetector implements Listener {
 
     /**
      * /alias 输出用：与目标玩家在 Blob 维度关联的账号——<b>单向判定</b>（谁命中了它的指纹），
-     * 与资源包缓存一致。只展示"哪些账号的设备缓存过目标账号的指纹 blob"——0x87 的 hitIds
+     * 与资源包缓存一致。只展示"哪些账号的设备缓存过目标账号的指纹 blob"——0x87 的 hitHashes
      * 由客户端说了算，双向展示会让冒充者得以把受害者挂到自己名下（punish 连坐定向误封）。
      */
     public Set<String> getBlobRelated(String targetUuid) {

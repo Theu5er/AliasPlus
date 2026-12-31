@@ -85,5 +85,5 @@ int count = alias.punish(uuid);
 
 ```java
 Set<String> alts = alias.getRelatedAccounts(uuid);                  // uuids of all related alternates
-Map<String, Set<String>> byDim = alias.getRelatedByDimension(uuid); // grouped by vector (DeviceId/SelfSignedId/ClientRandomId/NetworkID/pack/blob)
+Map<String, Set<String>> byDim = alias.getRelatedByDimension(uuid); 
 ```

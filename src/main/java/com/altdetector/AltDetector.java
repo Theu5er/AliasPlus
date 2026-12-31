@@ -7,12 +7,11 @@ import cn.nukkit.event.player.PlayerLoginEvent;
 import cn.nukkit.plugin.PluginBase;
 import cn.nukkit.utils.Config;
 import cn.nukkit.utils.LoginChainData;
-import com.altdetector.checks.blob_cache.BlobDetector;
+import com.altdetector.checks.BlobDetector;
 import com.altdetector.checks.ClientRandomId;
 import com.altdetector.checks.DeviceId;
 import com.altdetector.checks.SelfSignedId;
 import com.altdetector.checks.SkinId;
-import com.altdetector.checks.SpoofDetector;
 import com.altdetector.bstats.Metrics;
 import com.altdetector.command.AliasCommand;
 import com.altdetector.util.Uuids;
@@ -53,7 +52,6 @@ public class AltDetector extends PluginBase implements Listener {
     private Config config;
     private PlayerStore store;
     private NetworkIdDetector networkIdDetector;
-    private SpoofDetector spoofDetector;
     private PackDetector packDetector;
     private BlobDetector blobDetector;
     private PunishManager punishManager;
@@ -100,17 +98,13 @@ public class AltDetector extends PluginBase implements Listener {
 
         this.blobDetector = new BlobDetector(this, store);
         this.blobDetector.loadData();
-        this.blobDetector.registerPackets();
 
         this.networkIdDetector = new NetworkIdDetector(this, store);
 
-        // spoof 检测统一实例：设备/alt-manager 比对与资源包谎报判定共用，供 PackDetector 调用
-        this.spoofDetector = new SpoofDetector(this, store);
-        this.getServer().getPluginManager().registerEvents(this.spoofDetector, this);
-
         // 资源包指纹维度：固定包池位签名实现，签名与命中都存主库 aliasdb。
         int bits = Math.max(4, Math.min(30, this.config.getInt("checks.ResourcePackCache.packs", 16)));
-        this.packDetector = new PackDetector(this, store, this.spoofDetector, bits, this.packIcon);
+        this.packDetector = new PackDetector(this, store, bits, this.packIcon);
+        this.packDetector.registerLoader();
 
         this.punishManager = new PunishManager(this, store);
         this.punishManager.start();
@@ -168,6 +162,7 @@ public class AltDetector extends PluginBase implements Listener {
         }
 
         if (this.blobDetector != null) this.blobDetector.loadData();
+        if (this.packDetector != null) this.packDetector.refreshPacks();
         return true;
     }
 
@@ -289,14 +284,16 @@ public class AltDetector extends PluginBase implements Listener {
      */
     public Map<String, Set<String>> getRelatedByDimension(String targetUuid) {
         Map<String, Set<String>> result = new LinkedHashMap<>();
+        String target = Uuids.normalize(targetUuid);
+        if (target.isEmpty()) return result;
         Map<String, Map<String, List<String>>> ids = store.getIdentifiers();
         // networkid 与前三者同为"账号自身携带的标识符"（而非可被定向伪造的 claim），
         // 同值即关联；RakNet 玩家无此维度，数据稀疏属正常
         for (String type : new String[]{"DeviceId", "SelfSignedId", "ClientRandomId", "NetworkID", "SkinId"}) {
             Set<String> matches = new LinkedHashSet<>();
             for (List<String> group : ids.getOrDefault(type, new LinkedHashMap<>()).values()) {
-                if (group.contains(targetUuid)) {
-                    for (String other : group) if (!other.equals(targetUuid)) matches.add(other);
+                if (group.contains(target)) {
+                    for (String other : group) if (!other.equals(target)) matches.add(other);
                 }
             }
             result.put(type, matches);
@@ -304,12 +301,12 @@ public class AltDetector extends PluginBase implements Listener {
 
         // pack：单向 = 谁缓存了 target 的指纹（claimed_by 以 target 为键）
         Set<String> packMatches = new LinkedHashSet<>();
-        for (String c : store.getPackClaims().getOrDefault(targetUuid, new ArrayList<>()))
-            if (!c.equals(targetUuid)) packMatches.add(c);
+        for (String c : store.getPackClaims().getOrDefault(target, new ArrayList<>()))
+            if (!c.equals(target)) packMatches.add(c);
         result.put("pack", packMatches);
 
         // blob：单向关联（谁命中了它的指纹），与 pack 一致
-        result.put("blob", new LinkedHashSet<>(blobDetector.getBlobRelated(targetUuid)));
+        result.put("blob", new LinkedHashSet<>(blobDetector.getBlobRelated(target)));
         return result;
     }
 
@@ -334,7 +331,9 @@ public class AltDetector extends PluginBase implements Listener {
      * 相反，仅供 /alias 展示使用，不影响查询 API 的返回结果。
      */
     public Set<String> getBlobMains(String targetUuid) {
-        return this.blobDetector == null ? new LinkedHashSet<>() : this.blobDetector.getBlobOwners(targetUuid);
+        String target = Uuids.normalize(targetUuid);
+        return this.blobDetector == null || target.isEmpty()
+                ? new LinkedHashSet<>() : this.blobDetector.getBlobOwners(target);
     }
 
     /**
@@ -344,8 +343,10 @@ public class AltDetector extends PluginBase implements Listener {
      */
     public Set<String> getPackMains(String targetUuid) {
         Set<String> mains = new LinkedHashSet<>();
+        String target = Uuids.normalize(targetUuid);
+        if (target.isEmpty()) return mains;
         for (Map.Entry<String, List<String>> e : this.store.getPackClaims().entrySet()) {
-            if (e.getValue().contains(targetUuid) && !e.getKey().equals(targetUuid)) {
+            if (e.getValue().contains(target) && !e.getKey().equals(target)) {
                 mains.add(e.getKey());
             }
         }

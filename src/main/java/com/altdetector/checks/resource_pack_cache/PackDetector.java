@@ -11,15 +11,17 @@ import cn.nukkit.network.protocol.ResourcePackClientResponsePacket;
 import cn.nukkit.network.protocol.ResourcePacksInfoPacket;
 import cn.nukkit.resourcepacks.ResourcePack;
 import cn.nukkit.resourcepacks.ResourcePackManager;
+import cn.nukkit.resourcepacks.loader.ResourcePackLoader;
 import cn.nukkit.utils.LoginChainData;
 import com.altdetector.AltDetector;
-import com.altdetector.checks.SpoofDetector;
+import com.altdetector.punish.PunishManager;
 import com.altdetector.store.PlayerStore;
 import com.altdetector.util.Hashes;
 import com.altdetector.util.Uuids;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,8 +48,6 @@ public final class PackDetector implements Listener {
     private final AltDetector plugin;
     /** 主库：签名表 pack_sig 与命中关系 pack_claims 都在其中。 */
     private final PlayerStore store;
-    /** spoof 统一判定入口：谎报（ResourcePackSpoof）的判定与惩罚归口此处。 */
-    private final SpoofDetector spoofDetector;
     private final PackDownloadShim shim;
     private final int bits;
 
@@ -61,14 +61,19 @@ public final class PackDetector implements Listener {
     private final Set<UUID> judged = ConcurrentHashMap.newKeySet();
     /** 本次进服清单里附带的谎报探测包 uuid（随机生成，客户端不可能拥有）。 */
     private final Map<UUID, UUID> canaryOf = new ConcurrentHashMap<>();
+    /** S/F 包池当前是否已进入核心资源包索引（随开关与 reloadpack 同步）。 */
+    private boolean packsRegistered;
+    /** 走核心官方 loader 注册包池：/reloadpack 时核心会重新调用 loadPacks 重建索引。 */
+    private final ResourcePackLoader packLoader;
 
-    public PackDetector(AltDetector plugin, PlayerStore store, SpoofDetector spoofDetector, int bits, byte[] iconData) {
+    public PackDetector(AltDetector plugin, PlayerStore store, int bits, byte[] iconData) {
         this.plugin = plugin;
         this.store = store;
-        this.spoofDetector = spoofDetector;
         this.shim = new PackDownloadShim(bits, plugin.getPackName(), iconData);
         this.bits = bits;
-        registerPacks();
+        this.packLoader = () -> this.plugin.packEnabled()
+                ? new ArrayList<ResourcePack>(this.shim.allPacks())
+                : Collections.emptyList();
     }
 
     /** 下载替换层，需要在主类里注册事件。 */
@@ -76,17 +81,27 @@ public final class PackDetector implements Listener {
         return shim;
     }
 
-    /** 把全部 S/F 包注册进 ResourcePackManager——否则 Player 取不到包数据会卡死客户端。 */
-    @SuppressWarnings("unchecked")
-    private void registerPacks() {
+    /** 把包池 loader 注册进核心并立即刷新一次资源包索引（registerPackLoader 本身不触发加载）。 */
+    public void registerLoader() {
         ResourcePackManager manager = plugin.getServer().getResourcePackManager();
         if (manager == null) return;
         try {
-            for (FingerprintPack p : shim.allPacks()) {
-                putMap(manager, "allPacksById", p.getPackId(), p);
-                putMap(manager, "resourcePacksById", p.getPackId(), p);
-                putSet(manager, "resourcePacks", p);
-            }
+            manager.registerPackLoader(packLoader);
+            manager.reloadPacks();
+            packsRegistered = plugin.packEnabled();
+        } catch (Exception e) {
+            plugin.getLogger().warning("[Register] error: " + e.getMessage());
+        }
+    }
+
+    /** 配置重载后若开关变化，触发核心重新加载 loader，从而增删指纹包。 */
+    public void refreshPacks() {
+        if (packsRegistered == plugin.packEnabled()) return;
+        ResourcePackManager manager = plugin.getServer().getResourcePackManager();
+        if (manager == null) return;
+        try {
+            manager.reloadPacks();
+            packsRegistered = plugin.packEnabled();
         } catch (Exception e) {
             plugin.getLogger().warning("[Register] error: " + e.getMessage());
         }
@@ -98,17 +113,6 @@ public final class PackDetector implements Listener {
             Field f = ResourcePackManager.class.getDeclaredField(field);
             f.setAccessible(true);
             ((Map<UUID, ResourcePack>) f.get(manager)).put(key, value);
-        } catch (NoSuchFieldException e) {
-            plugin.getLogger().warning("[Register] missing field " + field + ": " + e.getMessage());
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private void putSet(ResourcePackManager manager, String field, ResourcePack value) throws Exception {
-        try {
-            Field f = ResourcePackManager.class.getDeclaredField(field);
-            f.setAccessible(true);
-            ((Set<ResourcePack>) f.get(manager)).add(value);
         } catch (NoSuchFieldException e) {
             plugin.getLogger().warning("[Register] missing field " + field + ": " + e.getMessage());
         }
@@ -306,9 +310,9 @@ public final class PackDetector implements Listener {
 
         if (status == ResourcePackClientResponsePacket.STATUS_HAVE_ALL_PACKS
                 || status == ResourcePackClientResponsePacket.STATUS_COMPLETED) {
-            // 谎报判定交给 SpoofDetector：清单带了随机 canary、客户端却没走过 SEND_PACKS
-            // （没请求下载）就回报全有/完成，即为谎报。正常客户端一定会先发 SEND_PACKS。
-            if (this.spoofDetector.checkResourcePackSpoof(player, canaryOf.containsKey(pid), judged.contains(pid))) {
+            // 清单带了随机 canary、客户端却没走过 SEND_PACKS（没请求下载）就回报全有/完成，
+            // 即为谎报。正常客户端一定会先发 SEND_PACKS。
+            if (checkResourcePackSpoof(player, canaryOf.containsKey(pid), judged.contains(pid))) {
                 cleanup(pid);
                 return;
             }
@@ -359,6 +363,24 @@ public final class PackDetector implements Listener {
     private void hit(Player player, String owner) {
         String me = Uuids.normalize(player.getUniqueId().toString());
         store.addPackClaim(me, owner);
+    }
+
+    /**
+     * 资源包谎报（ResourcePackSpoof）：清单里放了客户端不可能持有的随机 canary，
+     * 正常客户端一定会先发 SEND_PACKS 请求下载；跳过下载直接回报完成即为谎报。
+     * 不主动 close：punish 走控制台 ban 命令，BanCommand 自带踢人且封禁原因正确。
+     *
+     * @return true 表示已判定谎报并执行惩罚，调用方需中止后续流程并清理状态
+     */
+    private boolean checkResourcePackSpoof(Player player, boolean hasCanary, boolean requestedPacks) {
+        if (!plugin.resourcePackSpoofEnabled()) return false;
+        if (!hasCanary || requestedPacks) return false;
+        try {
+            plugin.punish(Uuids.keyOf(player), PunishManager.SOURCE_RESOURCE_PACK_SPOOF);
+        } catch (RuntimeException e) {
+            plugin.getLogger().warning("[Spoof] punish failed: " + e.getMessage());
+        }
+        return true;
     }
 
     private void cleanup(UUID pid) {

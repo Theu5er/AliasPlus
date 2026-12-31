@@ -85,5 +85,5 @@ int count = alias.punish(uuid);
 
 ```java
 Set<String> alts = alias.getRelatedAccounts(uuid);                  // 所有关联小号的 uuid
-Map<String, Set<String>> byDim = alias.getRelatedByDimension(uuid); // 按维度分组（DeviceId/SelfSignedId/ClientRandomId/NetworkID/pack/blob）
+Map<String, Set<String>> byDim = alias.getRelatedByDimension(uuid); // 按维度分组
 ```
