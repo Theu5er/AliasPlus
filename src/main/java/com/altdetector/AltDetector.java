@@ -279,8 +279,8 @@ public class AltDetector extends PluginBase implements Listener {
      * 查询目标玩家各维度的关联账号（与 /alias 输出的各维度完全一致）。
      *
      * @param targetUuid 目标玩家 uuid（字符串形式；uuid 大小写不敏感，按存储键精确匹配）
-     * @return 维度 → 关联账号 uuid 集合；维度固定为 device / selfSigned / clientRandom /
-     *         pack / blob 五类，集合不含目标自身，目标无记录时各集合为空
+     * @return 维度 → 关联账号 uuid 集合；维度固定为 DeviceId / SelfSignedId / ClientRandomId /
+     *         NetworkID / SkinId / pack / blob 七类，集合不含目标自身，目标无记录时各集合为空
      */
     public Map<String, Set<String>> getRelatedByDimension(String targetUuid) {
         Map<String, Set<String>> result = new LinkedHashMap<>();

@@ -58,6 +58,8 @@ public class BlobDetector implements Listener {
     private static final int PROTOCOL_NEG_SUBCHUNK_V9 = ProtocolInfo.v1_19_80;
     private static final int OVERWORLD_BIOME_SECTIONS = 24;
     private static final int LEGACY_BIOME_COLUMNS = 256;
+    /** 1.18.0–1.18.29：核心 serialize1_18_0 固定按 25 段写 biome，2D 时同一份 palette 重复 25 次。 */
+    private static final int LEGACY_BIOME_SECTIONS = 25;
     private static final int NEGATIVE_SUB_CHUNKS = 4;
 
     /** V8 负段：4 个槽内容相同，核心 negativeSubChunkBlobsV8 均为 {8,0}。 */
@@ -551,13 +553,18 @@ public class BlobDetector implements Listener {
         cn.nukkit.utils.BinaryStream stream = new cn.nukkit.utils.BinaryStream();
         Random rng = new Random(uuid.getMostSignificantBits() ^ uuid.getLeastSignificantBits());
         if (protocol < PROTOCOL_3D_BIOMES) {
-            // 1.18.0–1.18.29：2D biome（256 列），核心 write2DBiomes / writeColumns 打包成 1 个 blob
+            // 1.18.0–1.18.29：2D biome（256 列）打包成 1 份 palette，核心固定重复 25 段
             byte[] columns = new byte[LEGACY_BIOME_COLUMNS];
             for (int i = 0; i < columns.length; i++) {
                 columns[i] = (byte) BIOME_POOL[rng.nextInt(BIOME_POOL.length)];
             }
             PalettedBlockStorage.fromBiomeColumns(columns).writeTo(stream);
-            return stream.getBuffer();
+            byte[] one = stream.getBuffer();
+            byte[] out = new byte[one.length * LEGACY_BIOME_SECTIONS];
+            for (int i = 0; i < LEGACY_BIOME_SECTIONS; i++) {
+                System.arraycopy(one, 0, out, one.length * i, one.length);
+            }
+            return out;
         }
         for (int i = 0; i < OVERWORLD_BIOME_SECTIONS; i++) {
             PalettedBlockStorage storage = PalettedBlockStorage.createWithDefaultState(
