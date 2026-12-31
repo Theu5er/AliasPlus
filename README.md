@@ -2,23 +2,27 @@
 
 **English** | [中文](./README.zh.md)
 
-Are you tired of the **endless alts** on your server? You tried banning them, but they just used a **VPN** or **spoofer** and **bypassed** your **IP/device ban**.
+Are you tired of the **endless alts** on your server? You tried banning them, but they just used a **VPN** or a **device spoofer** and **bypassed** your **IP/device ban**.
 
 You're not alone. Over the past few years, this has been a headache for countless server owners — and **Alias+** was built for exactly this.
 
 **Advantages:**
 
-**Distinctive detection**
-Comprehensive client-side fingerprinting that covers most clients and spoofers on the market.
+**Anti Spoof**
+
+Our comprehensive client-side fingerprinting detects most clients and spoofers on the market.
 
 **High accuracy**
-Detection does not rely on non-unique evidence such as IP addresses, so results can be used for banning directly.
+
+Detection does not rely on non-unique evidence such as IP addresses; the theoretical false-positive rate is extremely low, and it can be used to ban linked accounts.
 
 **Silent detection**
+
 Detection is completely silent — alternate account users never find out why they were banned.
 
 **Developer API**
-We provide lookup and punishment APIs, so all alternate accounts can be banned in one call.
+
+We provide query and punishment APIs that your plugin can call to quickly ban all alternate accounts.
 
 ## Detection vectors
 
@@ -59,7 +63,9 @@ Enable `nethernet` in `nukkit-mot.yml`.
 
 Make sure to warn players never to disclose the `DID` under Settings - Account, or the `ClientId.txt` file in the game directory — doing so risks false positives. If either has leaked, reinstall the game.
 
-This project was built with AI assistance and is currently a beta release — bugs are possible.
+This project was built with AI assistance and may contain bugs.
+
+Click [here](https://github.com/Theu5er/AliasPlus/issues) to report any issues you encounter.
 
 ## Developer API
 
