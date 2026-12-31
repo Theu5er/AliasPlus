@@ -147,8 +147,10 @@ public class BlobDetector implements Listener {
             if (blob == null) continue;
             Object idObj = blob.get("id");
             if (idObj != null && !String.valueOf(idObj).isEmpty() && !"null".equalsIgnoreCase(String.valueOf(idObj))) {
-                if (!isFreshTs(blob.get("ts"), ttl, now)) continue;   // 过期的不参与检测
-                this.blobIds.put(uuid, String.valueOf(idObj));
+                // 过期只让指纹退出探测池，不跳过下面的 claimed_by：已形成的关联仍要能被 /alias 查到
+                if (isFreshTs(blob.get("ts"), ttl, now)) {
+                    this.blobIds.put(uuid, String.valueOf(idObj));
+                }
             }
             Object cb = blob.get("claimed_by");
             if (cb instanceof List) {

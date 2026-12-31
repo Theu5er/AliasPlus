@@ -45,11 +45,16 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class PackDetector implements Listener {
 
+    /** 单次随机起点后的最大线性探测步数：小位数时覆盖全部候选，大位数时足够避开占用。 */
+    private static final int MAX_SIGNATURE_PROBES = 1024;
+
     private final AltDetector plugin;
     /** 主库：签名表 pack_sig 与命中关系 pack_claims 都在其中。 */
     private final PlayerStore store;
     private final PackDownloadShim shim;
     private final int bits;
+    /** 本批登录已选中、但尚未写入数据库的签名，避免并发进服互相撞签名。 */
+    private final Set<String> pendingSignatures = ConcurrentHashMap.newKeySet();
 
     /** 每个玩家本次进服：期望签名、是否种包、deviceid 哈希。 */
     private final Map<UUID, String> expectSig = new ConcurrentHashMap<>();
@@ -151,14 +156,20 @@ public final class PackDetector implements Listener {
             plant = false;
             sig = sigByAccount;
         } else {
-            plant = true;
             sig = randomSignature();
+            if (sig == null) {
+                // 签名空间已用尽：放弃本次指纹检测，不卡死登录流程
+                plugin.getLogger().warning("[Pack] no available signature (bits=" + bits + "), skip fingerprint check");
+                return;
+            }
+            plant = true;
         }
 
         UUID[] order = buildManifest((ResourcePacksInfoPacket) event.getPacket(), sig, player.getUniqueId());
         if (order == null) return; // 清单改写失败，放弃本次，别让下游对不上号
 
-        expectSig.put(player.getUniqueId(), sig);
+        String prev = expectSig.put(player.getUniqueId(), sig);
+        if (prev != null) pendingSignatures.remove(prev);
         planting.put(player.getUniqueId(), plant);
         deviceOf.put(player.getUniqueId(), deviceHash == null ? "" : deviceHash);
         sentUuids.put(player.getUniqueId(), order);
@@ -293,8 +304,7 @@ public final class PackDetector implements Listener {
             if (plant) {
                 // 种包：登记签名。种包阶段客户端还没缓存，actual 必为全 0，登记的是服务端
                 // 随机生成的 expected（已避让），设备门禁由此生效
-                String dev = deviceOf.get(pid);
-                store.registerPackSignature(me, expected, dev == null ? "" : dev);
+                registerPlant(pid, me, expected);
             } else {
                 // 探测：读回的签名归属别人 = 这台设备在玩别人的号 = 小号嫌疑
                 String owner = store.getPackSignatureOwner(actual);
@@ -322,8 +332,7 @@ public final class PackDetector implements Listener {
                 if (plant) {
                     // 种包路径也可能走这里（如 deviceid 缺失且客户端已有同池缓存）：签名是服务端
                     // 随机生成且已避让的，无论客户端回报什么都登记
-                    String dev = deviceOf.get(pid);
-                    store.registerPackSignature(me, expected, dev == null ? "" : dev);
+                    registerPlant(pid, me, expected);
                 } else {
                     String owner = store.getPackSignatureOwner(expected);
                     if (owner != null && !owner.equals(me)) {
@@ -383,8 +392,15 @@ public final class PackDetector implements Listener {
         return true;
     }
 
+    private void registerPlant(UUID pid, String me, String expected) {
+        String dev = deviceOf.get(pid);
+        store.registerPackSignature(me, expected, dev == null ? "" : dev);
+        pendingSignatures.remove(expected);
+    }
+
     private void cleanup(UUID pid) {
-        expectSig.remove(pid);
+        String reserved = expectSig.remove(pid);
+        if (reserved != null) pendingSignatures.remove(reserved);
         planting.remove(pid);
         deviceOf.remove(pid);
         sentUuids.remove(pid);
@@ -400,18 +416,37 @@ public final class PackDetector implements Listener {
         shim.unmanage(event.getPlayer());
     }
 
+    /**
+     * 选一个未被占用的签名。全 0 / 全 1 是退化值：全 0 正是"空缓存"的读回结果，
+     * 当成签名会让任何清过缓存的设备都匹配到它，直接排除。
+     *
+     * <p>可用空间为 2^bits - 2（bits 最小 4 时仅 14 个），因此不做无界随机循环：
+     * 随机起点 + 有界线性探测，同时避让数据库已有签名和本批登录尚未入库的签名。
+     * 选中即原子占位（{@link #pendingSignatures}），避免并发登录选到同一个签名；
+     * 登记入库或本次登录结束时释放占位。空间耗尽返回 null，由调用方跳过本次检测。
+     */
     private String randomSignature() {
-        // 每位独立随机 0/1 → 2^bits 种签名；撞了库里已有的签名就重新随机，从源头避免碰撞。
-        // 全 0 / 全 1 是退化值：全 0 正是"空缓存"的读回结果，当成签名会让任何清过缓存的设备
-        // 都匹配到它，直接排除。
+        long space = (1L << bits) - 2L;
         java.security.SecureRandom rnd = new java.security.SecureRandom();
-        while (true) {
-            StringBuilder sb = new StringBuilder(bits);
-            for (int i = 0; i < bits; i++) sb.append(rnd.nextBoolean() ? '1' : '0');
-            if (sb.indexOf("0") < 0 || sb.indexOf("1") < 0) continue;
-            String sig = sb.toString();
-            if (store.getPackSignatureOwner(sig) == null) return sig;
+        long start = 1L + rnd.nextLong(space);
+        int limit = (int) Math.min(space, MAX_SIGNATURE_PROBES);
+        for (int i = 0; i < limit; i++) {
+            long value = 1L + ((start - 1L + i) % space);
+            String sig = toSignature(value);
+            if (store.getPackSignatureOwner(sig) != null) continue;
+            if (!pendingSignatures.add(sig)) continue;
+            return sig;
         }
+        return null;
+    }
+
+    /** 把 1..2^bits-2 的整数转成定长 bit 串（排除全 0 和全 1）。 */
+    private String toSignature(long value) {
+        StringBuilder sb = new StringBuilder(bits);
+        for (int i = bits - 1; i >= 0; i--) {
+            sb.append(((value >>> i) & 1L) != 0 ? '1' : '0');
+        }
+        return sb.toString();
     }
 
     private String deviceHash(Player player) {
