@@ -8,6 +8,7 @@ import cn.nukkit.event.player.PlayerQuitEvent;
 import cn.nukkit.event.server.DataPacketReceiveEvent;
 import cn.nukkit.event.server.DataPacketSendEvent;
 import cn.nukkit.network.protocol.ResourcePackClientResponsePacket;
+import cn.nukkit.network.protocol.ResourcePackStackPacket;
 import cn.nukkit.network.protocol.ResourcePacksInfoPacket;
 import cn.nukkit.resourcepacks.ResourcePack;
 import cn.nukkit.resourcepacks.ResourcePackManager;
@@ -22,6 +23,7 @@ import com.altdetector.util.Uuids;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -62,6 +64,8 @@ public final class PackDetector implements Listener {
     private final Map<UUID, String> deviceOf = new ConcurrentHashMap<>();
     /** 清单里实际下发的 uuid 顺序（按 bit），读签名用。 */
     private final Map<UUID, UUID[]> sentUuids = new ConcurrentHashMap<>();
+    /** 本次进服 ResourcePacksInfo 实际下发的指纹包 uuid；发 ResourcePackStack 时据此过滤未下发的 S/F。 */
+    private final Map<UUID, Set<UUID>> advertisedFingerprintPacks = new ConcurrentHashMap<>();
     /** 本次进服是否已在 SEND_PACKS 阶段判定过（避免 COMPLETED 重复判定）。 */
     private final Set<UUID> judged = ConcurrentHashMap.newKeySet();
     /** 本次进服清单里附带的谎报探测包 uuid（随机生成，客户端不可能拥有）。 */
@@ -127,6 +131,13 @@ public final class PackDetector implements Listener {
     public void onPackInfoSend(DataPacketSendEvent event) {
         if (event.isCancelled()) return;
         if (!plugin.packEnabled()) return;
+        if (event.getPacket() instanceof ResourcePackStackPacket) {
+            Player stackPlayer = event.getPlayer();
+            if (stackPlayer != null) {
+                filterFingerprintStack(stackPlayer, (ResourcePackStackPacket) event.getPacket());
+            }
+            return;
+        }
         if (!(event.getPacket() instanceof ResourcePacksInfoPacket)) return;
         Player player = event.getPlayer();
         if (player == null) return;
@@ -142,7 +153,8 @@ public final class PackDetector implements Listener {
         // 缓存有就跳过（零下载）、缺了才重下补齐；换设备/取不到 deviceid 时不补全，避免把旧签名
         // 写进未绑定的新设备缓存。
         if (store.isPackDone(playerKey)) {
-            keepServerPacks((ResourcePacksInfoPacket) event.getPacket(), sigByDevice);
+            Set<UUID> advertised = keepServerPacks((ResourcePacksInfoPacket) event.getPacket(), sigByDevice);
+            recordAdvertisedPacks(player.getUniqueId(), advertised);
             if (sigByDevice != null) shim.manage(player);
             return;
         }
@@ -162,6 +174,7 @@ public final class PackDetector implements Listener {
                 // 必须先剥离 loader 注册的全部 S/F 包，否则客户端会收到非法 manifest 的占位包
                 plugin.getLogger().warning("[Pack] no available signature (bits=" + bits + "), skip fingerprint check");
                 keepServerPacks((ResourcePacksInfoPacket) event.getPacket(), null);
+                recordAdvertisedPacks(player.getUniqueId(), Collections.emptySet());
                 return;
             }
             plant = true;
@@ -173,8 +186,13 @@ public final class PackDetector implements Listener {
             if (plant) pendingSignatures.remove(sig);
             cleanup(player.getUniqueId());
             keepServerPacks((ResourcePacksInfoPacket) event.getPacket(), null);
+            recordAdvertisedPacks(player.getUniqueId(), Collections.emptySet());
             return;
         }
+
+        Set<UUID> advertised = new HashSet<>();
+        for (UUID id : order) advertised.add(id);
+        recordAdvertisedPacks(player.getUniqueId(), advertised);
 
         String prev = expectSig.put(player.getUniqueId(), sig);
         if (prev != null) pendingSignatures.remove(prev);
@@ -186,7 +204,8 @@ public final class PackDetector implements Listener {
 
     /** 剔除全部指纹包（S+F），只留服务器自己的资源包；sig 非空时追加该签名 bit=1 的检测包做补全。 */
     @SuppressWarnings("unchecked")
-    private void keepServerPacks(ResourcePacksInfoPacket pk, String sig) {
+    private Set<UUID> keepServerPacks(ResourcePacksInfoPacket pk, String sig) {
+        Set<UUID> advertised = new HashSet<>();
         try {
             Field f1 = ResourcePacksInfoPacket.class.getDeclaredField("resourcePackEntries");
             f1.setAccessible(true);
@@ -203,14 +222,46 @@ public final class PackDetector implements Listener {
             if (sig != null) {
                 for (int i = 0; i < bits; i++) {
                     if (i < sig.length() && sig.charAt(i) == '1') {
-                        kept.add(shim.pack(shim.seedId(i)));
+                        UUID id = shim.seedId(i);
+                        kept.add(shim.pack(id));
+                        advertised.add(id);
                     }
                 }
             }
             f1.set(pk, kept.toArray(new ResourcePack[0]));
+            return advertised;
         } catch (Exception e) {
             plugin.getLogger().warning("[Pack] keepServerPacks failed: " + e.getMessage());
+            return Collections.emptySet();
         }
+    }
+
+    /**
+     * 核发 ResourcePackStack 前，删掉未在本次 ResourcePacksInfo 里下发的 S/F 包。
+     * 客户端只下载过清单里那一组，stack 若引用其余指纹包会被严格校验的客户端/代理拒绝。
+     */
+    private void filterFingerprintStack(Player player, ResourcePackStackPacket stack) {
+        ResourcePack[] packs = stack.resourcePackStack;
+        if (packs == null) return;
+        Set<UUID> advertised = this.advertisedFingerprintPacks.get(player.getUniqueId());
+        List<ResourcePack> kept = new ArrayList<>();
+        for (ResourcePack pack : packs) {
+            if (pack == null) continue;
+            UUID id = pack.getPackId();
+            boolean fingerprint = shim.seedIndexOf(id) >= 0 || shim.fillerIndexOf(id) >= 0;
+            if (fingerprint && (advertised == null || !advertised.contains(id))) continue;
+            kept.add(pack);
+        }
+        stack.resourcePackStack = kept.toArray(new ResourcePack[0]);
+    }
+
+    /** 记录本玩家本次清单实际包含的指纹包；空集合会清掉旧记录，stack 过滤时等同“全部剔除”。 */
+    private void recordAdvertisedPacks(UUID pid, Set<UUID> ids) {
+        if (ids == null || ids.isEmpty()) {
+            this.advertisedFingerprintPacks.remove(pid);
+            return;
+        }
+        this.advertisedFingerprintPacks.put(pid, ids);
     }
 
     /** 按签名构造清单：bit=1 放检测包 S，bit=0 放占位包 F，另加一个随机谎报探测包。返回按 bit 的 uuid 顺序。 */
@@ -421,6 +472,7 @@ public final class PackDetector implements Listener {
     public void onQuit(PlayerQuitEvent event) {
         UUID pid = event.getPlayer().getUniqueId();
         cleanup(pid);
+        advertisedFingerprintPacks.remove(pid);
         shim.unmanage(event.getPlayer());
     }
 
