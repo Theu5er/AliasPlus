@@ -47,7 +47,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class PackDetector implements Listener {
 
-    /** 单次随机起点后的最大线性探测步数：小位数时覆盖全部候选，大位数时足够避开占用。 */
+    /** 单次随机起点后的最大探测步数：小位数时覆盖全部候选，大位数时足够避开占用。 */
     private static final int MAX_SIGNATURE_PROBES = 1024;
 
     private final AltDetector plugin;
@@ -55,6 +55,8 @@ public final class PackDetector implements Listener {
     private final PlayerStore store;
     private final PackDownloadShim shim;
     private final int bits;
+    /** 所有合法签名固定包含的 1 位数；缓存丢失只会减少 1 的数量。 */
+    private final int signatureWeight;
     /** 本批登录已选中、但尚未写入数据库的签名，避免并发进服互相撞签名。 */
     private final Set<String> pendingSignatures = ConcurrentHashMap.newKeySet();
 
@@ -80,6 +82,7 @@ public final class PackDetector implements Listener {
         this.store = store;
         this.shim = new PackDownloadShim(bits, plugin.getPackName(), iconData);
         this.bits = bits;
+        this.signatureWeight = bits / 2;
         this.packLoader = () -> this.plugin.packEnabled()
                 ? new ArrayList<ResourcePack>(this.shim.allPacks())
                 : Collections.emptyList();
@@ -147,6 +150,8 @@ public final class PackDetector implements Listener {
 
         String sigByDevice = store.getPackSignatureByDevice(deviceHash);
         String sigByAccount = store.getPackSignature(playerKey);
+        if (!isValidSignature(sigByDevice)) sigByDevice = null;
+        if (!isValidSignature(sigByAccount)) sigByAccount = null;
 
         // 每个账号只在第一次进服做一次资源包检测；之后不再探测。
         // 补全只允许在"同一个 deviceid"上做：该 deviceid 已绑定签名才把 bit=1 的 S 包放回清单，
@@ -366,7 +371,7 @@ public final class PackDetector implements Listener {
                 registerPlant(pid, me, expected);
             } else {
                 // 探测：读回的签名归属别人 = 这台设备在玩别人的号 = 小号嫌疑
-                String owner = store.getPackSignatureOwner(actual);
+                String owner = isValidSignature(actual) ? store.getPackSignatureOwner(actual) : null;
                 if (owner != null && !owner.equals(me)) {
                     hit(player, owner);
                 }
@@ -393,7 +398,7 @@ public final class PackDetector implements Listener {
                     // 随机生成且已避让的，无论客户端回报什么都登记
                     registerPlant(pid, me, expected);
                 } else {
-                    String owner = store.getPackSignatureOwner(expected);
+                    String owner = isValidSignature(expected) ? store.getPackSignatureOwner(expected) : null;
                     if (owner != null && !owner.equals(me)) {
                         hit(player, owner);
                     }
@@ -480,19 +485,22 @@ public final class PackDetector implements Listener {
      * 选一个未被占用的签名。全 0 / 全 1 是退化值：全 0 正是"空缓存"的读回结果，
      * 当成签名会让任何清过缓存的设备都匹配到它，直接排除。
      *
-     * <p>可用空间为 2^bits - 2（bits 最小 4 时仅 14 个），因此不做无界随机循环：
-     * 随机起点 + 有界线性探测，同时避让数据库已有签名和本批登录尚未入库的签名。
+     * <p>所有签名固定为 {@code bits / 2} 个 1：缓存丢失只会减少 1 的数量，
+     * 因此不会得到另一条合法签名，避免误关联。可用空间为 C(bits, bits/2)，
+     * 使用随机起点 + 有界枚举，同时避让数据库已有签名和本批登录尚未入库的签名。
      * 选中即原子占位（{@link #pendingSignatures}），避免并发登录选到同一个签名；
      * 登记入库或本次登录结束时释放占位。空间耗尽返回 null，由调用方跳过本次检测。
      */
     private String randomSignature() {
-        long space = (1L << bits) - 2L;
+        long space = binomial(bits, signatureWeight);
+        if (space <= 0) return null;
         java.security.SecureRandom rnd = new java.security.SecureRandom();
-        long start = 1L + rnd.nextLong(space);
+        long start = rnd.nextLong(space);
         int limit = (int) Math.min(space, MAX_SIGNATURE_PROBES);
         for (int i = 0; i < limit; i++) {
-            long value = 1L + ((start - 1L + i) % space);
-            String sig = toSignature(value);
+            long rank = start + i;
+            if (rank >= space) rank -= space;
+            String sig = signatureOfRank(rank);
             if (store.getPackSignatureOwner(sig) != null) continue;
             if (!pendingSignatures.add(sig)) continue;
             return sig;
@@ -500,13 +508,46 @@ public final class PackDetector implements Listener {
         return null;
     }
 
-    /** 把 1..2^bits-2 的整数转成定长 bit 串（排除全 0 和全 1）。 */
-    private String toSignature(long value) {
+    /** 按字典序反排列出固定 weight 个 1 的 bit 串。 */
+    private String signatureOfRank(long rank) {
         StringBuilder sb = new StringBuilder(bits);
+        int remaining = signatureWeight;
         for (int i = bits - 1; i >= 0; i--) {
-            sb.append(((value >>> i) & 1L) != 0 ? '1' : '0');
+            if (remaining == 0) {
+                sb.append('0');
+                continue;
+            }
+            long withOne = binomial(i, remaining - 1);
+            if (rank < withOne) {
+                sb.append('1');
+                remaining--;
+            } else {
+                sb.append('0');
+                rank -= withOne;
+            }
         }
         return sb.toString();
+    }
+
+    private static long binomial(int n, int k) {
+        if (k < 0 || k > n) return 0;
+        k = Math.min(k, n - k);
+        long result = 1;
+        for (int i = 1; i <= k; i++) {
+            result = result * (n - k + i) / i;
+        }
+        return result;
+    }
+
+    private boolean isValidSignature(String sig) {
+        if (sig == null || sig.length() != bits) return false;
+        int ones = 0;
+        for (int i = 0; i < sig.length(); i++) {
+            char c = sig.charAt(i);
+            if (c == '1') ones++;
+            else if (c != '0') return false;
+        }
+        return ones == signatureWeight;
     }
 
     private String deviceHash(Player player) {

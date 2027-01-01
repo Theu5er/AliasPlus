@@ -511,19 +511,27 @@ public class PlayerStore {
 
     /** 把本次登录的取值存为快照，供下次登录比对。 */
     public synchronized void saveLoginSnapshot(String key, Map<String, String> values) {
-        try (PreparedStatement statement = this.connection.prepareStatement(
-                "MERGE INTO login_snapshot (uuid, kind, id_value, ts) KEY (uuid, kind) VALUES (?, ?, ?, ?)")) {
+        try {
+            this.connection.setAutoCommit(false);
+            execute("DELETE FROM login_snapshot WHERE uuid = ?", key);
             long now = System.currentTimeMillis();
-            for (Map.Entry<String, String> entry : values.entrySet()) {
-                if (entry.getKey() == null || entry.getValue() == null) continue;
-                statement.setString(1, key);
-                statement.setString(2, entry.getKey());
-                statement.setString(3, entry.getValue());
-                statement.setLong(4, now);
-                statement.executeUpdate();
+            try (PreparedStatement statement = this.connection.prepareStatement(
+                    "MERGE INTO login_snapshot (uuid, kind, id_value, ts) KEY (uuid, kind) VALUES (?, ?, ?, ?)")) {
+                for (Map.Entry<String, String> entry : values.entrySet()) {
+                    if (entry.getKey() == null || entry.getValue() == null) continue;
+                    statement.setString(1, key);
+                    statement.setString(2, entry.getKey());
+                    statement.setString(3, entry.getValue());
+                    statement.setLong(4, now);
+                    statement.executeUpdate();
+                }
             }
-        } catch (SQLException e) {
+            this.connection.commit();
+        } catch (SQLException | RuntimeException e) {
+            rollbackQuietly();
             throw new IllegalStateException("Snapshot write failed", e);
+        } finally {
+            restoreAutoCommit();
         }
     }
     /** 写盘节流：一小时内重复刷新不落盘。 */

@@ -19,7 +19,7 @@ checks:
   ResourcePackCache:
     enabled: true
     spoof: true
-    packs: 16      # supports up to ~2^16=65536 players
+    packs: 16      # fixed bits/2 ones: 16 bits supports C(16,8)=12870 signatures
   BlobCache: true
 
 # Name shown in the client's resource pack list; the icon is read from icon.png in the plugin folder (optional)

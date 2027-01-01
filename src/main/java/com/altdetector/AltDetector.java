@@ -440,6 +440,10 @@ public class AltDetector extends PluginBase implements Listener {
         }
 
         // 进服即视为活跃：持有指纹的玩家刷新时效（内部按小时节流写盘）
-        store.touchBlob(key);
+        if (this.blobDetector != null) {
+            this.blobDetector.touchBlob(key);
+        } else {
+            store.touchBlob(key);
+        }
     }
 }

@@ -104,6 +104,8 @@ public class BlobDetector implements Listener {
     private final PlayerStore store;
 
     private Map<String, String> blobIds = new ConcurrentHashMap<>();
+    /** 当前探测池内每个指纹的时间戳；过期时只移除探测资格。 */
+    private Map<String, Long> blobTs = new ConcurrentHashMap<>();
     private Map<String, List<String>> blobClaims = new LinkedHashMap<>();
     /** blob hash → 指纹内容（按 hash 缓存，避免同账号跨协议数据互相覆盖）。 */
     private final Map<Long, byte[]> blobData = new ConcurrentHashMap<>();
@@ -135,6 +137,7 @@ public class BlobDetector implements Listener {
 
     public void loadData() {
         this.blobIds = new ConcurrentHashMap<>();
+        this.blobTs = new ConcurrentHashMap<>();
         this.blobClaims = new LinkedHashMap<>();
         long ttl = this.plugin.getBlobExpireMs();
         long now = System.currentTimeMillis();
@@ -150,6 +153,8 @@ public class BlobDetector implements Listener {
                 // 过期只让指纹退出探测池，不跳过下面的 claimed_by：已形成的关联仍要能被 /alias 查到
                 if (isFreshTs(blob.get("ts"), ttl, now)) {
                     this.blobIds.put(uuid, String.valueOf(idObj));
+                    Object tsRaw = blob.get("ts");
+                    this.blobTs.put(uuid, tsRaw instanceof Number ? ((Number) tsRaw).longValue() : 0L);
                 }
             }
             Object cb = blob.get("claimed_by");
@@ -179,6 +184,33 @@ public class BlobDetector implements Listener {
         return ts > 0 && now - ts <= ttlMs;
     }
 
+    /** 仅从内存探测池移除过期指纹，不删除数据库中的 blob_claims 关联。 */
+    private void pruneExpiredBlobs() {
+        long ttl = this.plugin.getBlobExpireMs();
+        if (ttl <= 0 || this.blobTs.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, Long> entry : new ArrayList<>(this.blobTs.entrySet())) {
+            if (isFreshTs(entry.getValue(), ttl, now)) continue;
+            String owner = entry.getKey();
+            this.blobTs.remove(owner);
+            String hex = this.blobIds.remove(owner);
+            if (hex != null) {
+                Long id = parseBlobId(hex);
+                if (id != null) this.blobOwners.remove(id, Uuids.normalize(owner));
+            }
+        }
+    }
+
+    /** 玩家登录时刷新内存时间戳，与数据库的节流写盘分开处理。 */
+    public void touchBlob(String playerUuid) {
+        String key = Uuids.normalize(playerUuid);
+        if (key.isEmpty()) return;
+        this.store.touchBlob(key);
+        if (this.blobIds.containsKey(key)) {
+            this.blobTs.put(key, System.currentTimeMillis());
+        }
+    }
+
     /* ================================================================== */
     /*  事件                                                              */
     /* ================================================================== */
@@ -192,6 +224,7 @@ public class BlobDetector implements Listener {
         if (early != null) {
             this.cacheSupported.put(player.getUniqueId(), early);
         }
+        this.pruneExpiredBlobs();
         // 确保该账号的指纹记录存在
         try {
             this.ensureBlob(Uuids.keyOf(player), player.protocol);
@@ -310,6 +343,7 @@ public class BlobDetector implements Listener {
         }
 
         String identityKey = Uuids.keyOf(player);
+        this.pruneExpiredBlobs();
         long ownId = this.ensureBlob(identityKey, player.protocol);
 
         // 完整扫描：引用全部已知指纹（含其自身——自身 miss 会被下发打标，
@@ -521,6 +555,7 @@ public class BlobDetector implements Listener {
         byte[] data = this.buildBiomeBlob(identity, protocol);
         long newId = XxHash64.hash(data, 0L);
         this.blobIds.put(key, toHex(newId));
+        this.blobTs.put(key, System.currentTimeMillis());
         this.blobData.put(newId, data);
         this.blobOwners.put(newId, key);
         this.store.saveBlobId(key, toHex(newId));
@@ -578,13 +613,13 @@ public class BlobDetector implements Listener {
 
     private void addBlobClaim(String ownerKey, String claimerKey, Player claimerPlayer) {
         List<String> list = this.blobClaims.computeIfAbsent(ownerKey, k -> new ArrayList<>());
-        if (list.contains(claimerKey)) {
+        if (!list.contains(claimerKey)) {
+            list.add(claimerKey);
+            this.store.addBlobClaim(ownerKey, claimerKey);
+            this.debug("claim 记录 owner=" + ownerKey + " claimer=" + claimerKey);
+        } else {
             this.debug("claim 重复 owner=" + ownerKey + " claimer=" + claimerKey + " 已存在");
-            return;
         }
-        list.add(claimerKey);
-        this.store.addBlobClaim(ownerKey, claimerKey);
-        this.debug("claim 记录 owner=" + ownerKey + " claimer=" + claimerKey);
         // 命中已惩罚账号的指纹（同设备）：先登记，扫描结束（finishScan）后统一惩罚，
         // 确保惩罚时本次检测的全部 claim 已落盘
         // owner 被封过、且 claimer 自己还没被封，才需要补一次；

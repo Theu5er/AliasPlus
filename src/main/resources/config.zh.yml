@@ -19,7 +19,7 @@ checks:
   ResourcePackCache:
     enabled: true
     spoof: true
-    packs: 16 #最多支持约2^16=65536个玩家
+    packs: 16 #固定 bits/2 个 1 位：16 位最多 C(16,8)=12870 个签名
   BlobCache: true
 
 # 客户端资源包列表中显示的名称；图标读取插件目录下的 icon.png（可选）
