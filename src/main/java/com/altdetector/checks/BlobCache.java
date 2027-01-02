@@ -49,7 +49,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>共享负段 blob 同时是探测区块的结构承载（客户端只处理含已知负段的 cacheEnabled 区块），
  * 其 hit 仅说明设备玩过本服，与小号判断无关，静默跳过。
  */
-public class BlobDetector implements Listener {
+public class BlobCache implements Listener {
 
     private static final int MIN_BLOB_PROTOCOL = ProtocolInfo.v1_18_0;
     /** 1.18.30 起主世界 biome 改为 3D 分段；此前是 2D 256 列，只占 1 个 blob。 */
@@ -121,7 +121,7 @@ public class BlobDetector implements Listener {
     /** 扫描中命中已惩罚账号指纹的账号：按扫描玩家 uuid 隔离，各自扫描结束（finishScan）后只结算自己的待封。 */
     private final Map<UUID, Set<String>> autoPunishPending = new ConcurrentHashMap<>();
 
-    public BlobDetector(AltDetector plugin, PlayerStore store) {
+    public BlobCache(AltDetector plugin, PlayerStore store) {
         this.plugin = plugin;
         this.store = store;
     }

@@ -7,7 +7,7 @@ import cn.nukkit.event.player.PlayerLoginEvent;
 import cn.nukkit.plugin.PluginBase;
 import cn.nukkit.utils.Config;
 import cn.nukkit.utils.LoginChainData;
-import com.altdetector.checks.BlobDetector;
+import com.altdetector.checks.BlobCache;
 import com.altdetector.checks.ClientRandomId;
 import com.altdetector.checks.DeviceId;
 import com.altdetector.checks.SelfSignedId;
@@ -39,7 +39,7 @@ import java.util.Set;
  *   <li><b>资源包指纹</b>：为每个账号分配唯一资源包 UUID，客户端缓存后换号登录可检测
  *       （{@link PackDetector}）</li>
  *   <li><b>Client Blob Cache</b>：基岩客户端内置持久 blob 缓存（内容寻址、跨账号共享），
- *       为每个账号生成唯一 biome 指纹 blob，同设备换号登录时命中即关联（{@link BlobDetector}）</li>
+ *       为每个账号生成唯一 biome 指纹 blob，同设备换号登录时命中即关联（{@link BlobCache}）</li>
  * </ol>
  *
  * <p>所有数据统一存储在插件目录下的 H2 数据库（{@link PlayerStore}），
@@ -53,7 +53,7 @@ public class AltDetector extends PluginBase implements Listener {
     private PlayerStore store;
     private NetworkID networkIdDetector;
     private PackDetector packDetector;
-    private BlobDetector blobDetector;
+    private BlobCache blobDetector;
     private PunishManager punishManager;
     /** 客户端资源包列表里显示的名称；图标固定读插件目录下的 icon.png（可选）。 */
     private String packName = "Test";
@@ -96,7 +96,7 @@ public class AltDetector extends PluginBase implements Listener {
         if (databaseName.isEmpty()) databaseName = "aliasdb";
         this.store = new PlayerStore(new File(this.getDataFolder(), databaseName));
 
-        this.blobDetector = new BlobDetector(this, store);
+        this.blobDetector = new BlobCache(this, store);
         this.blobDetector.loadData();
 
         this.networkIdDetector = new NetworkID(this, store);
