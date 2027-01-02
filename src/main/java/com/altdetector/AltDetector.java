@@ -15,7 +15,7 @@ import com.altdetector.checks.SkinId;
 import com.altdetector.bstats.Metrics;
 import com.altdetector.command.AliasCommand;
 import com.altdetector.util.Uuids;
-import com.altdetector.checks.NetworkIdDetector;
+import com.altdetector.checks.NetworkID;
 import com.altdetector.checks.resource_pack_cache.PackDetector;
 import com.altdetector.punish.PunishManager;
 import com.altdetector.store.PlayerStore;
@@ -35,7 +35,7 @@ import java.util.Set;
  * <ol>
  *   <li><b>登录标识符</b>：device id / selfSigned id / clientRandom id（同一设备换号必然相同）</li>
  *   <li><b>NetworkID</b>：NetherNet 传输层对端标识，客户端信令自报、跨会话大概率稳定
- *       （{@link NetworkIdDetector}）</li>
+ *       （{@link NetworkID}）</li>
  *   <li><b>资源包指纹</b>：为每个账号分配唯一资源包 UUID，客户端缓存后换号登录可检测
  *       （{@link PackDetector}）</li>
  *   <li><b>Client Blob Cache</b>：基岩客户端内置持久 blob 缓存（内容寻址、跨账号共享），
@@ -51,7 +51,7 @@ public class AltDetector extends PluginBase implements Listener {
 
     private Config config;
     private PlayerStore store;
-    private NetworkIdDetector networkIdDetector;
+    private NetworkID networkIdDetector;
     private PackDetector packDetector;
     private BlobDetector blobDetector;
     private PunishManager punishManager;
@@ -99,7 +99,7 @@ public class AltDetector extends PluginBase implements Listener {
         this.blobDetector = new BlobDetector(this, store);
         this.blobDetector.loadData();
 
-        this.networkIdDetector = new NetworkIdDetector(this, store);
+        this.networkIdDetector = new NetworkID(this, store);
 
         // 资源包指纹维度：固定包池位签名实现，签名与命中都存主库 aliasdb。
         int bits = Math.max(4, Math.min(30, this.config.getInt("checks.ResourcePackCache.packs", 16)));

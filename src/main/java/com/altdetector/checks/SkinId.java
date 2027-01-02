@@ -52,7 +52,7 @@ public final class SkinId {
 
     /**
      * 跨登录的 SkinId 伪造检测：同一账号的设备标识变了，但 SkinId 没变时判定为 Alt Manager 换号。
-     * 由 NetworkIdDetector 的登录流程传入同一轮快照，避免两个监听器各自读取/保存导致比较失效。
+     * 由 NetworkID 的登录流程传入同一轮快照，避免两个监听器各自读取/保存导致比较失效。
      */
     static void checkSpoof(AltDetector plugin, String key, Map<String, String> previous,
                            Map<String, String> current, boolean deviceChanged) {

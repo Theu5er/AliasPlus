@@ -37,7 +37,7 @@ import java.util.Map;
  * <p>DeviceSpoof / AltManagerSpoof 判定基于 login_snapshot 表而不是 identifiers：
  * 后者每次登录都会刷新时间戳，且 NetworkID 由本类的 onPlayerLogin 独立写入。
  */
-public class NetworkIdDetector implements Listener {
+public class NetworkID implements Listener {
 
     /** 存储层 identifiers 表的 kind，与 /alias 展示标签对应。 */
     public static final String DIMENSION = "NetworkID";
@@ -52,7 +52,7 @@ public class NetworkIdDetector implements Listener {
     private final AltDetector plugin;
     private final PlayerStore store;
 
-    public NetworkIdDetector(AltDetector plugin, PlayerStore store) {
+    public NetworkID(AltDetector plugin, PlayerStore store) {
         this.plugin = plugin;
         this.store = store;
     }
