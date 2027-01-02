@@ -3,10 +3,12 @@ package com.altdetector.checks;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.LoginChainData;
 import com.altdetector.AltDetector;
+import com.altdetector.punish.PunishManager;
 import com.altdetector.util.Hashes;
 import com.google.gson.JsonObject;
 
 import java.util.Map;
+import java.util.Set;
 
 /**
  * SkinId 维度：客户端自报的皮肤标识。
@@ -15,7 +17,7 @@ import java.util.Map;
  */
 public final class SkinId {
 
-    private static final String RAW_KEY = "SkinId";
+    static final String RAW_KEY = "SkinId";
     private static final String PERSONA_KEY = "PersonaSkin";
     private static final String TRUSTED_KEY = "IsTrustedSkin";
 
@@ -45,6 +47,34 @@ public final class SkinId {
             if (hashed == null) return;
             identifiers.put(RAW_KEY, hashed);
         } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * 跨登录的 SkinId 伪造检测：同一账号的设备标识变了，但 SkinId 没变时判定为 Alt Manager 换号。
+     * 由 NetworkIdDetector 的登录流程传入同一轮快照，避免两个监听器各自读取/保存导致比较失效。
+     */
+    static void checkSpoof(AltDetector plugin, String key, Map<String, String> previous,
+                           Map<String, String> current, boolean deviceChanged) {
+        if (!deviceChanged || !plugin.altManagerSpoofEnabled()) return;
+        String before = previous.get(RAW_KEY);
+        String now = current.get(RAW_KEY);
+        if (before == null || now == null || !before.equals(now)) return;
+        try {
+            plugin.punish(key, PunishManager.SOURCE_ALT_MANAGER_SPOOF);
+        } catch (RuntimeException e) {
+            plugin.getLogger().warning("[Spoof] punish failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * SkinId 跨账号关联检测：当前登录的 SkinId 已与其他账号关联时，按配置惩罚当前账号。
+     */
+    public static void punish(AltDetector plugin, String key, Map<String, String> identifiers) {
+        if (!plugin.skinIdPunishEnabled() || !identifiers.containsKey(RAW_KEY)) return;
+        Set<String> skinAlts = plugin.getRelatedByDimension(key).get(RAW_KEY);
+        if (skinAlts != null && !skinAlts.isEmpty()) {
+            plugin.punish(key, PunishManager.SOURCE_SKIN_ID);
         }
     }
 

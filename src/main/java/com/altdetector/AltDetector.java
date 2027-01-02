@@ -432,12 +432,7 @@ public class AltDetector extends PluginBase implements Listener {
             this.punish(key, PunishManager.SOURCE_ID_FORMAT, reason.toString());
         }
 
-        if (skinIdPunishEnabled() && identifiers.containsKey("SkinId")) {
-            Set<String> skinAlts = getRelatedByDimension(key).get("SkinId");
-            if (skinAlts != null && !skinAlts.isEmpty()) {
-                this.punish(key, PunishManager.SOURCE_SKIN_ID);
-            }
-        }
+        SkinId.punish(this, key, identifiers);
 
         // 进服即视为活跃：持有指纹的玩家刷新时效（内部按小时节流写盘）
         if (this.blobDetector != null) {

@@ -48,7 +48,6 @@ public class NetworkIdDetector implements Listener {
     private static final String DEVICE_ID = "DeviceId";
     private static final String SELF_SIGNED_ID = "SelfSignedId";
     private static final String CLIENT_RANDOM_ID = "ClientRandomId";
-    private static final String SKIN_ID = "SkinId";
 
     private final AltDetector plugin;
     private final PlayerStore store;
@@ -114,10 +113,8 @@ public class NetworkIdDetector implements Listener {
             if (checkNetwork && same(previous, current, DIMENSION)) {
                 this.punish(key, PunishManager.SOURCE_DEVICE_SPOOF);
             }
-            if (checkSkin && same(previous, current, SKIN_ID)) {
-                this.punish(key, PunishManager.SOURCE_ALT_MANAGER_SPOOF);
-            }
         }
+        SkinId.checkSpoof(this.plugin, key, previous, current, deviceChanged);
 
         this.store.saveLoginSnapshot(key, current);
     }

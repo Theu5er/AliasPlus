@@ -509,11 +509,19 @@ public class PlayerStore {
         return snapshot;
     }
 
-    /** 把本次登录的取值存为快照，供下次登录比对。 */
+    /**
+     * 把本次登录的取值存为快照，供下次登录比对。
+     *
+     * <p>本次没有上报 SkinId 时清掉旧值；Persona/市场皮肤和低版本客户端都会跳过 SkinId，
+     * 残留旧值会在下次登录时和这次缺少 SkinId 的设备快照混在一起。其他维度保留旧值，
+     * 例如 RakNet 登录没有 NetworkID，不能因此清掉上次的 NetworkID 基线。
+     */
     public synchronized void saveLoginSnapshot(String key, Map<String, String> values) {
         try {
             this.connection.setAutoCommit(false);
-            execute("DELETE FROM login_snapshot WHERE uuid = ?", key);
+            if (values.get("SkinId") == null) {
+                execute("DELETE FROM login_snapshot WHERE uuid = ? AND kind = 'SkinId'", key);
+            }
             long now = System.currentTimeMillis();
             try (PreparedStatement statement = this.connection.prepareStatement(
                     "MERGE INTO login_snapshot (uuid, kind, id_value, ts) KEY (uuid, kind) VALUES (?, ?, ?, ?)")) {
